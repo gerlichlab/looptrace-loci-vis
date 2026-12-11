@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 * `HeadedTraceTimePointParser.REGION_INDEX_COLUMN` and `TIME_INDEX_COLUMN`: the parser for each naming names its columns in `COLUMNS`, a `PointsColumns`. `HeadedTraceTimePointParser` reads looptrace v0.27.0's, and `HeadedTraceTimePointParserBeforeV027` those of earlier releases.
+* The Nix development shell on any system but macOS. On Linux it stops as it is evaluated, before it builds anything, with "the development shell and viewing with napari are supported on macOS only", and points to the new Platforms section of the README. The developers and all users view on macOS, and napari and PyQt6 are installed there only, so a shell elsewhere could not view. v0.5.0 had made the shell start on Ubuntu outside NixOS (#19), and its workaround goes too: the shell no longer provides zlib and the C++ standard library to the wheels Poetry installs, through `LD_LIBRARY_PATH`, which macOS doesn't read. CI still tests the reader, which needs no napari, on Linux, macOS and Windows.
 
 ### Fixed
 * Each point is drawn in every z slice of the image, where it was drawn only down to the slice of the deepest point of its CSV: in a box of 12 slices whose deepest QC pass point was in slice 9, slices 10 and 11 showed no QC pass point at all (#10). `build_single_file_points_layer`, `records_to_qcpass_layer_data` and `records_to_qcfail_layer_data` take the deepest slice to draw, `z_max`.

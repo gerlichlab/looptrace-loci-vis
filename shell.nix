@@ -15,9 +15,12 @@ let py312 = pkgs.python312;
       else pkgs.lib.concatStrings [ " --with " (pkgs.lib.concatStringsSep "," poetryExtras) ]
     );
 in
+# The developers and the users view on macOS, so napari is installed only there, and the
+# shell refuses any other system before anything is built.
+assert pkgs.stdenv.isDarwin || throw "looptrace-loci-vis: the development shell and viewing with napari are supported on macOS only. See README.md, Platforms.";
 pkgs.mkShell {
   name = "looptrace-loci-vis-env";
-  buildInputs = with pkgs; [ poetry zlib stdenv.cc.cc.lib ] ++ (if dev then [
+  buildInputs = with pkgs; [ poetry ] ++ (if dev then [
     # for pyright to work on pure shell
     nodejs
   ] else []);
@@ -26,11 +29,6 @@ pkgs.mkShell {
     # https://stackoverflow.com/questions/74438817/poetry-failed-to-unlock-the-collection
     # https://github.com/python-poetry/poetry/issues/1917
     export PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
-
-    export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
-      pkgs.zlib
-      pkgs.stdenv.cc.cc.lib
-    ]}:''${LD_LIBRARY_PATH:-}"
 
     poetry env use "${py312}/bin/python"
     installcmd="poetry sync -vvvv${poetryInstallExtras}"
