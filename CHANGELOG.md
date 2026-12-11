@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v0.7.0] - 2026-12-11
 
 ### Added
 * Read the QC pass/fail CSVs of looptrace v0.27.0, which renamed their columns: `trace_index`, `ref_timepoint_index`, `timepoint_index`, `z_box_px`, `y_box_px`, `x_box_px` and `fail_code`, where they were `traceIndex`, `regionIndex`, `timeIndex`, `z`, `y`, `x` and `failCode`. The plugin tells a file's naming by its header, and reads the CSVs of earlier releases as before. v0.6.0 took a CSV to have a header only if its first line held `timeIndex`, so it opened no folder of looptrace v0.27.0: napari gave it the folder, and it failed with "Parsing headerless CSV is no longer supported". See [looptrace issue 610](https://github.com/gerlichlab/looptrace/issues/610).
