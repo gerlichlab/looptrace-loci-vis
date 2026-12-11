@@ -69,15 +69,19 @@ class PointRecord:
             self.point.x,
         ]
 
-    def with_truncated_z(self) -> "PointRecord":
-        """Round point position to nearest z-slice.
+    def with_nearest_z(self) -> "PointRecord":
+        """Move the point to the z slice nearest it.
+
+        Slice i spans z from i - 0.5 to i + 0.5, as looptrace fits a spot on its voxels'
+        indices, so the nearest slice is the one that holds the point. A point halfway
+        between two slices goes to the upper one.
 
         Returns
         -------
         PointRecord
 
         """
-        new_z: int = floor(self.point.z)
+        new_z: int = floor(self.point.z + 0.5)
         result: PointRecord = self.with_new_z(new_z)
         return result
 
@@ -108,14 +112,16 @@ def expand_along_z(
     r : PointRecord
         The record to expand along z-axis.
     z_max : float or float64
-        The maximum z-coordinate.
+        The maximum z-coordinate: the deepest slice to draw the point in, rounded
+        down.
 
     Returns
     -------
     tuple[list of PointRecord, list of bool]
-        List of layer data rows to represent the original point along entire
-        length of z-axis, paired with flag for each row indicating whether
-        it's true center or not.
+        List of layer data rows to represent the original point in each slice from
+        0 to z_max, paired with flag for each row indicating whether it's the
+        point's own slice: the slice nearest the point, or z_max for a point whose
+        nearest slice is deeper.
 
     """
     # Checked at runtime, since callers may pass any type despite the annotation.
@@ -123,13 +129,14 @@ def expand_along_z(
     if not isinstance(cast("object", z_max), int | float):
         raise TypeError(f"Bad type for z_max: {type(z_max).__name__}")
 
-    r = r.with_truncated_z()
-    z_center: int = int(r.point.z)
     z_top: int = floor(z_max)
-
-    # Check that max z and center z make sense together.
-    if z_top < z_center:
-        raise ValueError(f"Max z must be at least as great as central z ({z_center})")
+    if z_top < 0:
+        raise ValueError(f"Max z must be at least 0, not {z_max}")
+    # A fit's center can lie beyond the deepest slice, such as at z = 11.6 in a stack of
+    # 12, whose nearest slice, 12, is outside the stack. Its star goes on the deepest
+    # slice instead. None lies below slice 0, as a point's coordinates are never negative.
+    z_center: int = min(int(r.with_nearest_z().point.z), z_top)
+    r = r.with_new_z(z_center)
 
     # Build the records and flags of where the center in z really is.
     predecessors = [(r.with_new_z(i), False) for i in range(z_center)]

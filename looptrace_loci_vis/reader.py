@@ -3,7 +3,6 @@
 import csv
 import logging
 import os
-from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -346,7 +345,8 @@ def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer
         The CSV to read.
     z_max : int
         The deepest z slice of the image the points are drawn on, counted from 0. Each
-        point is drawn in each slice from 0 to this one.
+        point is drawn in each slice from 0 to this one, and starred in the one nearest
+        it, or in this one if the nearest is deeper.
 
     Returns
     -------
@@ -408,11 +408,10 @@ def records_to_qcpass_layer_data(
     records: list[PointRecord], *, z_max: int
 ) -> tuple[list[PointRecord], list[bool], LayerParams]:
     """Extend the given records through a z-stack, designate appropriately as central-plane or not."""
-    z_top: float = _deepest_slice_to_draw(z_max, (r.point.z for r in records))
     points: list[PointRecord] = []
     center_flags: list[bool] = []
     for rec in records:
-        new_points, new_flags = expand_along_z(rec, z_max=z_top)
+        new_points, new_flags = expand_along_z(rec, z_max=z_max)
         points.extend(new_points)
         center_flags.extend(new_flags)
     sizes = [1.5 if is_center else 1.0 for is_center in center_flags]
@@ -423,14 +422,11 @@ def records_to_qcfail_layer_data(
     record_qc_pairs: list[tuple[PointRecord, QCFailReasons]], *, z_max: int
 ) -> tuple[list[PointRecord], list[bool], LayerParams]:
     """Extend the given records through a z-stack, designate appropriately as central-plane or not; also set fail codes text."""
-    z_top: float = _deepest_slice_to_draw(
-        z_max, (r.point.z for r, _ in record_qc_pairs)
-    )
     points: list[PointRecord] = []
     center_flags: list[bool] = []
     codes: list[QCFailReasons] = []
     for rec, qc in record_qc_pairs:
-        new_points, new_flags = expand_along_z(rec, z_max=z_top)
+        new_points, new_flags = expand_along_z(rec, z_max=z_max)
         points.extend(new_points)
         center_flags.extend(new_flags)
         codes.extend([qc] * len(new_points))
@@ -443,17 +439,6 @@ def records_to_qcfail_layer_data(
         "properties": {"failCodes": codes},
     }
     return points, center_flags, params
-
-
-def _deepest_slice_to_draw(z_max: int, point_zs: Iterable[float]) -> float:
-    """The image's deepest z slice, or the deepest point's if that is deeper.
-
-    looptrace writes no point whose center is outside its box, so no point should be
-    deeper than the image. Should one be, it is drawn down to its own slice, rather than
-    the folder failing to open.
-    """
-    # A CSV with only its header has no points, so the image's depth alone counts.
-    return max([z_max, *point_zs])
 
 
 def _do_not_parse(*, path: PathLike, why: str, level: int = logging.DEBUG) -> None:

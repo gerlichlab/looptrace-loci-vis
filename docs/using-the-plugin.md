@@ -48,7 +48,7 @@ For each new unit/collection of data to view, you'll need to clear the layers fr
 ### What you should see / notice
 * __Sliders__: A Napari window with four sliders (trace ID on bottom, regional barcode index above that, timepoint index in above that, $z$ slice on top) should be displayed. 
 * __Colors__: Yellow indicates a locus spot that passed all QC filters, and blue indicates that the spot failed at least one QC filter. 
-* __Sizes and Shapes__: A larger star indicates that you're viewing the $z$-slice corresponding to the truncation-toward-0 of the $z$-coordinate of the centroid of the Gaussian fit to the locus spot pixels. A smaller point/circle is shown when you're in a non-central $z$-slice: each point is drawn in every $z$-slice of the image. Text is shown for QC-fail points
+* __Sizes and Shapes__: A larger star indicates that you're viewing the $z$-slice nearest the center of the Gaussian fit to the locus spot pixels, the slice that holds it: slice $i$ spans $z$ from $i - 0.5$ to $i + 0.5$, so a center at $z = 3.7$ is starred in slice 4. A smaller point/circle is shown when you're in a non-central $z$-slice: each point is drawn in every $z$-slice of the image. Text is shown for QC-fail points
 * __Text__: Text labels encode [QC failure reasons](#qc-failure-codes).
 
 ### QC failure codes
@@ -89,7 +89,7 @@ The plugin reads only these. looptrace writes three more first, which the plugin
 1. __Which layer is which?__\
     `image` holds the locus spots' images, `QC fail` the points of the spots that failed QC, and `QC pass` those of the spots that passed. A folder without a QC fail or QC pass CSV has no layer of that name. If you drag in another folder without clearing the layers, napari tells its layers apart from the first folder's by a number in brackets, such as `QC pass [1]`.
 1. __Why are some points a different shape or size?__\
-    A star is represents the center of the locus point's Gaussian fit when viewing the $z$-slice corresponding to the truncated-toward-0 $z$-coordinate of the center of that fit. In all other slices/planes, a circle/dot is used instead of a star.
+    A star represents the center of the locus point's Gaussian fit when viewing the $z$-slice nearest that center, the slice that holds it; a center halfway between two slices is starred in the upper one. A center beyond the image's deepest slice, as near the edge of a spot's box, is starred in that deepest slice. In all other slices/planes, a circle/dot is used instead of a star.
 1. __Why are some slices entirely empty?__\
     This can happen when the bounding box for the region went outside actual image boundaries, resulting in a case of unextractable data.
 1. __Why do some slices lack a point at all?__\

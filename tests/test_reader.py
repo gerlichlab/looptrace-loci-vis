@@ -489,7 +489,7 @@ def test_points_are_outlined_by_the_names_napari_uses_since_0_5(tmp_path: Path):
         assert not any(name.startswith("edge_") for name in params)
 
 
-# The z slices a point is drawn in: all the image's, though the deepest point is in slice 9
+# The z slices a point is drawn in: all the image's, though the deepest point is in slice 10
 Z_SLICES = range(IMAGE_SHAPE[-3])
 
 
@@ -528,8 +528,8 @@ def test_points_are_read_by_the_column_names_of_their_release(
     assert isinstance(image, np.ndarray)
     assert image.shape == IMAGE_SHAPE
 
-    # The QC pass points: a star in the slice of the fit's center, its z rounded down, and
-    # a smaller circle in each other slice.
+    # The QC pass points: a star in the slice nearest the fit's center, and a smaller
+    # circle in each other slice.
     exp_passes = [*through_z(1, 2, 0, 16.7, 8.7), *through_z(1, 2, 3, 15.0, 10.5)]
     assert passes == [pytest.approx(row) for row in exp_passes]
     exp_centers = [z == 8 for z in Z_SLICES] + [z == 9 for z in Z_SLICES]  # noqa: PLR2004
@@ -540,7 +540,8 @@ def test_points_are_read_by_the_column_names_of_their_release(
     if with_qcfail:
         [(failures, fail_params, _)] = fail_layers
         assert failures == [pytest.approx(row) for row in through_z(1, 2, 1, 15.8, 8.8)]
-        assert fail_params["symbol"] == ["*" if z == 9 else "o" for z in Z_SLICES]  # noqa: PLR2004
+        # 9.7 is nearest slice 10.
+        assert fail_params["symbol"] == ["*" if z == 10 else "o" for z in Z_SLICES]  # noqa: PLR2004
         # The fail codes are shown as text, as they are in the file, in each slice.
         assert fail_params["properties"] == {"failCodes": ["R S"] * len(Z_SLICES)}
         assert fail_params["text"] == {
@@ -616,19 +617,35 @@ def test_the_bundled_example_is_read():
 
 
 @pytest.mark.parametrize("status", [QCStatus.PASS, QCStatus.FAIL])
-def test_a_point_deeper_than_the_image_is_drawn_down_to_its_own_slice(
-    tmp_path: Path, status: QCStatus
+@pytest.mark.parametrize(
+    ("z", "star_slice"),
+    [
+        (3.2, 3),
+        (3.7, 4),
+        # Halfway between two slices goes to the upper one, not to the even one.
+        (3.5, 4),
+        (4.5, 5),
+        # The image's edges: its 12 slices are 0 to 11. Below the image, z would be
+        # negative, which a point's coordinates never are.
+        (0.3, 0),
+        # Beyond the deepest slice: that slice.
+        (11.6, 11),
+        (13.5, 11),
+    ],
+)
+def test_a_point_is_starred_in_the_slice_nearest_it_and_drawn_in_every_slice(
+    tmp_path: Path, status: QCStatus, z: float, star_slice: int
 ):
-    """No point that looptrace writes is outside its box, but one would not stop the folder from opening."""
+    """Slice i spans z from i - 0.5 to i + 0.5, as looptrace fits on the voxels' indices."""
     dragged = tmp_path / "P0001"
     write_zarr(dragged, "P0001")
     header = Naming.SINCE_V0_27.header(status)
-    row = "83,7,1,1,2,0,13.5,16.7,8.7" + (",O" if status == QCStatus.FAIL else "")
+    row = f"83,7,1,1,2,0,{z},16.7,8.7" + (",O" if status == QCStatus.FAIL else "")
     (dragged / f"P0001.qc{status.value}.csv").write_text(f"{header}\n{row}\n")
 
     reader = get_reader(dragged)
 
     assert reader is not None
     [_, (points, params, _)] = reader(dragged)
-    assert points == [pytest.approx([1, 2, 0, z, 16.7, 8.7]) for z in range(14)]
-    assert params["symbol"] == ["*" if z == 13 else "o" for z in range(14)]  # noqa: PLR2004
+    assert points == [pytest.approx(row) for row in through_z(1, 2, 0, 16.7, 8.7)]
+    assert params["symbol"] == ["*" if i == star_slice else "o" for i in Z_SLICES]
