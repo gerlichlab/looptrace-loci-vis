@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 * `HeadedTraceTimePointParser.REGION_INDEX_COLUMN` and `TIME_INDEX_COLUMN`: the parser for each naming names its columns in `COLUMNS`, a `PointsColumns`. `HeadedTraceTimePointParser` reads looptrace v0.27.0's, and `HeadedTraceTimePointParserBeforeV027` those of earlier releases.
 
+### Fixed
+* Each point is drawn in every z slice of the image, where it was drawn only down to the slice of the deepest point of its CSV: in a box of 12 slices whose deepest QC pass point was in slice 9, slices 10 and 11 showed no QC pass point at all (#10). `build_single_file_points_layer`, `records_to_qcpass_layer_data` and `records_to_qcfail_layer_data` take the deepest slice to draw, `z_max`. A point deeper than the image, which looptrace doesn't write, is drawn down to its own slice.
+
 ## [v0.6.0] - 2026-11-04
 
 ### Added

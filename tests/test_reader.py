@@ -489,9 +489,8 @@ def test_points_are_outlined_by_the_names_napari_uses_since_0_5(tmp_path: Path):
         assert not any(name.startswith("edge_") for name in params)
 
 
-# The z slices a point is drawn in: from 0 to the deepest point of its file, 9.0 among the
-# QC pass points and 9.7 among the QC fail ones
-Z_SLICES = range(10)
+# The z slices a point is drawn in: all the image's, though the deepest point is in slice 9
+Z_SLICES = range(IMAGE_SHAPE[-3])
 
 
 def through_z(
@@ -596,11 +595,32 @@ def test_the_bundled_example_is_read():
     assert reader is not None
     layers = reader(example)
     assert [layer_type for _, _, layer_type in layers] == ["image", "points", "points"]
-    (image, _, _), (_, fail_params, _), (_, pass_params, _) = layers
+    (image, _, _), (failures, fail_params, _), (passes, pass_params, _) = layers
     assert isinstance(image, np.ndarray)
     assert image.shape == (2, 1, 4, 12, 24, 24)
-    # 4 spots of each status, each a star in the slice of its center
+    # 4 spots of each status, each a star in the slice of its center, and drawn in each of
+    # the 12 slices
     assert cast("list[str]", pass_params["symbol"]).count("*") == 4  # noqa: PLR2004
     assert cast("list[str]", fail_params["symbol"]).count("*") == 4  # noqa: PLR2004
+    assert len(passes) == len(failures) == 4 * 12
     fail_codes = cast("dict[str, list[str]]", fail_params["properties"])["failCodes"]
     assert set(fail_codes) == {"S", "R", "xy z", "nxy"}
+
+
+@pytest.mark.parametrize("status", [QCStatus.PASS, QCStatus.FAIL])
+def test_a_point_deeper_than_the_image_is_drawn_down_to_its_own_slice(
+    tmp_path: Path, status: QCStatus
+):
+    """No point that looptrace writes is outside its box, but one would not stop the folder from opening."""
+    dragged = tmp_path / "P0001"
+    write_zarr(dragged, "P0001")
+    header = Naming.SINCE_V0_27.header(status)
+    row = "83,7,1,1,2,0,13.5,16.7,8.7" + (",O" if status == QCStatus.FAIL else "")
+    (dragged / f"P0001.qc{status.value}.csv").write_text(f"{header}\n{row}\n")
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    [_, (points, params, _)] = reader(dragged)
+    assert points == [pytest.approx([1, 2, 0, z, 16.7, 8.7]) for z in range(14)]
+    assert params["symbol"] == ["*" if z == 13 else "o" for z in range(14)]  # noqa: PLR2004

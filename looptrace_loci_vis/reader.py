@@ -3,6 +3,7 @@
 import csv
 import logging
 import os
+from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -184,15 +185,19 @@ def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, P
                         )
 
                     def parse(_: PathOrPaths) -> list[ImageLayer | PointsLayer]:
-                        image_layer: ImageLayer = (
-                            read_zarr(potential_zarr),
-                            {},
-                            "image",
-                        )
+                        image = read_zarr(potential_zarr)
+                        image_layer: ImageLayer = (image, {}, "image")
+                        # The image's axes end in z, y and x, as a point's coordinates
+                        # do, so a point is drawn through all the image's z slices.
+                        z_max: int = image.shape[-3] - 1
+
+                        def build_points_layer(csv_path: Path) -> PointsLayer:
+                            return build_single_file_points_layer(csv_path, z_max=z_max)
+
                         maybe_layers: list[Option[ImageLayer | PointsLayer]] = [
                             Option.Some(image_layer),
-                            fail_path.map(build_single_file_points_layer),
-                            pass_path.map(build_single_file_points_layer),
+                            fail_path.map(build_points_layer),
+                            pass_path.map(build_points_layer),
                         ]
                         return list(choose(identity)(maybe_layers))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]
 
@@ -319,8 +324,23 @@ def _hint_at_the_folder_to_drop(folder: Path, basic_reason: str) -> str:
     )
 
 
-def build_single_file_points_layer(path: PathLike) -> PointsLayer:
-    """Build the parser for a single file (ZARR or CSV relevant for locus points viewing)."""
+def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer:
+    """Build the points layer of a QC pass or fail CSV.
+
+    Parameters
+    ----------
+    path : PathLike
+        The CSV to read.
+    z_max : int
+        The deepest z slice of the image the points are drawn on, counted from 0. Each
+        point is drawn in each slice from 0 to this one.
+
+    Returns
+    -------
+    PointsLayer
+        The points' data, the parameters to draw them with, and the layer type.
+
+    """
     static_params = {
         "border_width": 0.1,
         "border_width_is_relative": True,
@@ -346,13 +366,13 @@ def build_single_file_points_layer(path: PathLike) -> PointsLayer:
         logger.debug("Will parse as QC-pass: %s", path)
         color = PointColor.GOLDENROD
         point_records, center_flags, extra_meta = records_to_qcpass_layer_data(
-            parser.parse_all_qcpass(path)
+            parser.parse_all_qcpass(path), z_max=z_max
         )
     else:
         logger.debug("Will parse as QC-fail: %s", path)
         color = PointColor.DEEP_SKY_BLUE
         point_records, center_flags, extra_meta = records_to_qcfail_layer_data(
-            parser.parse_all_qcfail(path)
+            parser.parse_all_qcfail(path), z_max=z_max
         )
 
     color_meta = {"border_color": color.value, "face_color": color.value}
@@ -366,15 +386,14 @@ def build_single_file_points_layer(path: PathLike) -> PointsLayer:
 
 
 def records_to_qcpass_layer_data(
-    records: list[PointRecord],
+    records: list[PointRecord], *, z_max: int
 ) -> tuple[list[PointRecord], list[bool], LayerParams]:
-    """Extend the given records partially through a z-stack, designate appropriately as central-plane or not."""
-    # A CSV with only its header has no records, and so no maximum.
-    max_z = max((r.point.z for r in records), default=0)
+    """Extend the given records through a z-stack, designate appropriately as central-plane or not."""
+    z_top: float = _deepest_slice_to_draw(z_max, (r.point.z for r in records))
     points: list[PointRecord] = []
     center_flags: list[bool] = []
     for rec in records:
-        new_points, new_flags = expand_along_z(rec, z_max=max_z)
+        new_points, new_flags = expand_along_z(rec, z_max=z_top)
         points.extend(new_points)
         center_flags.extend(new_flags)
     sizes = [1.5 if is_center else 1.0 for is_center in center_flags]
@@ -382,16 +401,17 @@ def records_to_qcpass_layer_data(
 
 
 def records_to_qcfail_layer_data(
-    record_qc_pairs: list[tuple[PointRecord, QCFailReasons]],
+    record_qc_pairs: list[tuple[PointRecord, QCFailReasons]], *, z_max: int
 ) -> tuple[list[PointRecord], list[bool], LayerParams]:
-    """Extend the given records partially through a z-stack, designate appropriately as central-plane or not; also set fail codes text."""
-    # A CSV with only its header has no records, and so no maximum.
-    max_z = max((r.point.z for r, _ in record_qc_pairs), default=0)
+    """Extend the given records through a z-stack, designate appropriately as central-plane or not; also set fail codes text."""
+    z_top: float = _deepest_slice_to_draw(
+        z_max, (r.point.z for r, _ in record_qc_pairs)
+    )
     points: list[PointRecord] = []
     center_flags: list[bool] = []
     codes: list[QCFailReasons] = []
     for rec, qc in record_qc_pairs:
-        new_points, new_flags = expand_along_z(rec, z_max=max_z)
+        new_points, new_flags = expand_along_z(rec, z_max=z_top)
         points.extend(new_points)
         center_flags.extend(new_flags)
         codes.extend([qc] * len(new_points))
@@ -404,6 +424,17 @@ def records_to_qcfail_layer_data(
         "properties": {"failCodes": codes},
     }
     return points, center_flags, params
+
+
+def _deepest_slice_to_draw(z_max: int, point_zs: Iterable[float]) -> float:
+    """The image's deepest z slice, or the deepest point's if that is deeper.
+
+    looptrace writes no point whose center is outside its box, so no point should be
+    deeper than the image. Should one be, it is drawn down to its own slice, rather than
+    the folder failing to open.
+    """
+    # A CSV with only its header has no points, so the image's depth alone counts.
+    return max([z_max, *point_zs])
 
 
 def _do_not_parse(*, path: PathLike, why: str, level: int = logging.DEBUG) -> None:

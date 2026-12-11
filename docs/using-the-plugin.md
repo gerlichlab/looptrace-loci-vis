@@ -48,7 +48,7 @@ For each new unit/collection of data to view, you'll need to clear the layers fr
 ### What you should see / notice
 * __Sliders__: A Napari window with four sliders (trace ID on bottom, regional barcode index above that, timepoint index in above that, $z$ slice on top) should be displayed. 
 * __Colors__: Yellow indicates a locus spot that passed all QC filters, and blue indicates that the spot failed at least one QC filter. 
-* __Sizes and Shapes__: A larger star indicates that you're viewing the $z$-slice corresponding to the truncation-toward-0 of the $z$-coordinate of the centroid of the Gaussian fit to the locus spot pixels. A smaller point/circle is shown when you're in a non-central $z$-slice. Text is shown for QC-fail points
+* __Sizes and Shapes__: A larger star indicates that you're viewing the $z$-slice corresponding to the truncation-toward-0 of the $z$-coordinate of the centroid of the Gaussian fit to the locus spot pixels. A smaller point/circle is shown when you're in a non-central $z$-slice: each point is drawn in every $z$-slice of the image. Text is shown for QC-fail points
 * __Text__: Text labels encode [QC failure reasons](#qc-failure-codes).
 
 ### QC failure codes
@@ -93,4 +93,4 @@ The plugin reads only these. looptrace writes three more first, which the plugin
 1. __Why are some slices entirely empty?__\
     This can happen when the bounding box for the region went outside actual image boundaries, resulting in a case of unextractable data.
 1. __Why do some slices lack a point at all?__\
-    This can happen when the center of the Gaussian fit to the pixel volume's data lies outside that volume ($z$-stack / rectangular prism).
+    A point is drawn in every $z$-slice of the image, so a trace's timepoint lacks one in all its slices or in none. looptrace writes no point for a spot whose fit failed, or whose fit's center lies outside the spot's box ($z$-stack / rectangular prism), as there is nowhere in the box to draw it.
