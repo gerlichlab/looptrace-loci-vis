@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * looptrace v0.27.0 spells the locus spot visualization block the US way, `B19_LOCUS_SPOT_VISUALIZATION`. The plugin takes a block whose name ends in `_LOCUS_SPOT_VISUALIZATION` as it takes one ending in `_LOCUS_SPOT_VISUALISATION`: a folder there without CSVs of its own is refused with the places the CSVs were looked for, and a refusal of a QC filtering folder names the visualization block by both spellings.
 * The bundled example is a folder to drag into napari, `looptrace_loci_vis/examples/P0001`: one made-up field of view as looptrace v0.27.0 publishes it, with its ZARR and both CSVs. The two CSVs it replaces had no header, so no release since v0.3.0 could read them. A test reads it.
 * The user guide names the columns of both namings, and the block by both spellings.
+* The user guide lists every QC fail code looptrace writes, with the config key that sets the limit of each check. It lacked `nxy` and `nz`, a fit too narrow in xy or z, which looptrace v0.26.2 added (#22).
 * The tests check the points parsed, for each naming, with and without a QC fail CSV, where they checked only the kinds of the layers.
 
 ### Removed

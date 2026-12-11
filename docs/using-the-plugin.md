@@ -52,11 +52,16 @@ For each new unit/collection of data to view, you'll need to clear the layers fr
 * __Text__: Text labels encode [QC failure reasons](#qc-failure-codes).
 
 ### QC failure codes
-* `O`: "*O*ut-of-bounds" -- the locus point's center is literally outside the bounding box, or within one standard deviation of its fit to at least one of the boundaries
-* `R`: "far from *R*egion center" -- the locus spot's center is too far from its region barcode's spot's center
-* `S`: "*S*ignal-to-noise (too low)" -- the fit's signal-to-noise ratio is too low.
-* `xy`: The fit's too diffuse in `xy`.
-* `z`: The fit's too diffuse in `z`.
+A QC-fail point's text lists the codes of the QC checks its spot fails, separated by spaces, such as `R S`. Each check's limit is a key of looptrace's parameters config, named here as since looptrace v0.27.0, and in brackets as before.
+* `R`: "far from its *R*egion" -- the spot's center is more than `max_distance_to_region_center_nm` (`max_dist`) from the center of its regional spot, or, from looptrace v0.27.0, the fit at its regional timepoint failed, so that the region has no center.
+* `S`: "too little *S*ignal" -- the fit's amplitude is no more than `min_locus_amplitude_to_background` (`A_to_BG`) times its background.
+* `xy`: the fit's too diffuse in `xy`: its standard deviation in `xy` is no less than `locus_sigma_xy_max_nm` (`locus_sigma_xy_max`).
+* `z`: the fit's too diffuse in `z`: its standard deviation in `z` is no less than `locus_sigma_z_max_nm` (`locus_sigma_z_max`).
+* `nxy`: the fit's too narrow in `xy`: its standard deviation in `xy` is less than `locus_sigma_xy_min_nm` (`locus_sigma_xy_min`). Most likely it has narrowed onto a single bright voxel of noise. From looptrace v0.26.2, and only when the config sets the minimum.
+* `nz`: the fit's too narrow in `z`: its standard deviation in `z` is less than `locus_sigma_z_min_nm` (`locus_sigma_z_min`). From looptrace v0.26.2, and only when the config sets the minimum.
+* `O`: "*O*ut of bounds" -- on at least one axis, the fit's center is no more than `locus_bounds_margin_sigmas` of its standard deviations (`1` when unset) inside its box.
+
+From v0.27.0, looptrace's tables have one more code, `f`, for a spot whose fit failed. It never shows here: a failed fit has no center to draw, so looptrace leaves it out of the QC fail CSV.
 
 ### Details and troubleshooting
 * Each image file should have a `.zarr` extension.
