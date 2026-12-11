@@ -86,8 +86,8 @@ The plugin reads only these. looptrace writes three more first, which the plugin
 ### Frequently asked questions (FAQ)
 1. __Why blue and yellow as the colors for QC-fail and QC-pass (respectively) spots?__\
     This pair of colors is relatively tends to be seen roughly the same (or at least to maintain sharp contrast) by a colorblind person as for a non-colorblind person.
-1. __Why are the layers named the same (e.g., P0001[2], P0001[1], P0001s) but with little boxed numbers?__\
-    The name for each layer comes from the file or folder represented. The bracketed numbers just distinguish the layers and may be regarded as arbitrary.
+1. __Which layer is which?__\
+    `image` holds the locus spots' images, `QC fail` the points of the spots that failed QC, and `QC pass` those of the spots that passed. A folder without a QC fail or QC pass CSV has no layer of that name. If you drag in another folder without clearing the layers, napari tells its layers apart from the first folder's by a number in brackets, such as `QC pass [1]`.
 1. __Why are some points a different shape or size?__\
     A star is represents the center of the locus point's Gaussian fit when viewing the $z$-slice corresponding to the truncated-toward-0 $z$-coordinate of the center of that fit. In all other slices/planes, a circle/dot is used instead of a star.
 1. __Why are some slices entirely empty?__\

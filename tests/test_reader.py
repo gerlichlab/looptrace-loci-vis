@@ -521,6 +521,9 @@ def test_points_are_read_by_the_column_names_of_their_release(
     assert [layer_type for _, _, layer_type in layers] == (
         ["image", "points", "points"] if with_qcfail else ["image", "points"]
     )
+    assert [params["name"] for _, params, _ in layers] == (
+        ["image", "QC fail", "QC pass"] if with_qcfail else ["image", "QC pass"]
+    )
     (image, _, _), *fail_layers, (passes, pass_params, _) = layers
     assert isinstance(image, np.ndarray)
     assert image.shape == IMAGE_SHAPE
@@ -595,6 +598,11 @@ def test_the_bundled_example_is_read():
     assert reader is not None
     layers = reader(example)
     assert [layer_type for _, _, layer_type in layers] == ["image", "points", "points"]
+    assert [params["name"] for _, params, _ in layers] == [
+        "image",
+        "QC fail",
+        "QC pass",
+    ]
     (image, _, _), (failures, fail_params, _), (passes, pass_params, _) = layers
     assert isinstance(image, np.ndarray)
     assert image.shape == (2, 1, 4, 12, 24, 24)

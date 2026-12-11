@@ -35,6 +35,10 @@ from .points_parser import (
 
 logger = logging.getLogger(__name__)
 
+# The name of the layer of the locus spots' images; each points layer is named by its QC
+# status.
+IMAGE_LAYER_NAME = "image"
+
 # The visualisation block's name, in each spelling looptrace has given it, for messages
 _VISUALISATION_BLOCK_SUFFIXES_TEXT = " or ".join(
     LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES
@@ -63,6 +67,11 @@ class QCStatus(Enum):
     @property
     def filename_extension(self) -> str:  # noqa: D102
         return f".qc{self.value}.csv"
+
+    @property
+    def layer_name(self) -> str:
+        """The name of the layer of points of this QC status"""
+        return f"QC {self.value}"
 
 
 def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, PLR0912
@@ -186,7 +195,11 @@ def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, P
 
                     def parse(_: PathOrPaths) -> list[ImageLayer | PointsLayer]:
                         image = read_zarr(potential_zarr)
-                        image_layer: ImageLayer = (image, {}, "image")
+                        image_layer: ImageLayer = (
+                            image,
+                            {"name": IMAGE_LAYER_NAME},
+                            "image",
+                        )
                         # The image's axes end in z, y and x, as a point's coordinates
                         # do, so a point is drawn through all the image's z slices.
                         z_max: int = image.shape[-3] - 1
@@ -380,7 +393,13 @@ def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer
     if not point_records:
         logger.warning("No data rows parsed, so the points layer is empty: %s", path)
     shape_meta = {"symbol": ["*" if is_center else "o" for is_center in center_flags]}
-    params = {**static_params, **color_meta, **extra_meta, **shape_meta}
+    params = {
+        "name": qc.layer_name,
+        **static_params,
+        **color_meta,
+        **extra_meta,
+        **shape_meta,
+    }
 
     return [pt_rec.flatten() for pt_rec in point_records], params, "points"
 
