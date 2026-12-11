@@ -46,10 +46,18 @@ For the image layer, you'll want to select "continuous" rather than "once" for t
 For each new unit/collection of data to view, you'll need to clear the layers from the active Napari window, then drag in the next folder.
 
 ### What you should see / notice
-* __Sliders__: A Napari window with four sliders (trace ID on bottom, regional barcode index above that, timepoint index in above that, $z$ slice on top) should be displayed. 
+* __Sliders__: A Napari window with four sliders (trace on bottom, regional barcode index above that, timepoint index in above that, $z$ slice on top) should be displayed. The trace slider counts the image's traces from 0; see [which trace a point is drawn on](#which-trace-a-point-is-drawn-on).
 * __Colors__: Yellow indicates a locus spot that passed all QC filters, and blue indicates that the spot failed at least one QC filter. 
 * __Sizes and Shapes__: A larger star indicates that you're viewing the $z$-slice nearest the center of the Gaussian fit to the locus spot pixels, the slice that holds it: slice $i$ spans $z$ from $i - 0.5$ to $i + 0.5$, so a center at $z = 3.7$ is starred in slice 4. A smaller point/circle is shown when you're in a non-central $z$-slice: each point is drawn in every $z$-slice of the image. Text is shown for QC-fail points
 * __Text__: Text labels encode [QC failure reasons](#qc-failure-codes).
+
+### Which trace a point is drawn on
+The image holds one trace on each slice along its first axis, the trace slider. From looptrace v0.27.0, the image's array names the trace of each slice, in its attribute `trace_ids`, and the plugin draws each point on the slice of its row's trace ID (`trace_id`, before v0.27.0 `traceId`).
+* A row whose trace index (`trace_index`) names another slice is drawn on its trace ID's slice all the same, and a warning says how many rows of the file did so.
+* A row whose trace ID isn't among the image's `trace_ids` is left out, and a warning says how many rows of the file were.
+* If `trace_ids` doesn't name one distinct trace ID for each slice, the plugin warns and ignores it.
+
+Without `trace_ids`, as in every run of looptrace before v0.27.0, each point is drawn on the slice its row's trace index names, and the plugin says so in an INFO message. Those runs counted the trace index in each CSV on its own, among the traces that have a point in that CSV, so a trace with no point in a file moves every later trace of that file onto the slice before its own: the points may be drawn on another trace's images ([looptrace issue 585](https://github.com/gerlichlab/looptrace/issues/585)).
 
 ### QC failure codes
 A QC-fail point's text lists the codes of the QC checks its spot fails, separated by spaces, such as `R S`. Each check's limit is a key of looptrace's parameters config, named here as since looptrace v0.27.0, and in brackets as before.
@@ -75,13 +83,14 @@ looptrace renamed the columns of the CSVs in v0.27.0. The plugin reads either na
 
 | The column holds | looptrace v0.27.0 and later | looptrace before v0.27.0 |
 | --- | --- | --- |
-| the trace, counted from 0 within the file | `trace_index` | `traceIndex` |
+| the trace's ID in the run | `trace_id` | `traceId` |
+| the trace's slice along the image's first axis (before looptrace v0.27.0, counted from 0 within the file) | `trace_index` | `traceIndex` |
 | the regional timepoint, counted from 0 within the trace group | `ref_timepoint_index` | `regionIndex` |
 | the timepoint, counted from 0 among the region's timepoints (among all timepoints without a locus grouping) | `timepoint_index` | `timeIndex` |
 | the center of the spot's fit in its box, in pixels | `z_box_px`, `y_box_px`, `x_box_px` | `z`, `y`, `x` |
 | the codes of the QC checks the spot fails, in the QC fail file only | `fail_code` | `failCode` |
 
-The plugin reads only these. looptrace writes three more first, which the plugin leaves out: the regional timepoint, the trace ID and the timepoint as the run numbers them, `ref_timepoint`, `trace_id` and `timepoint` since v0.27.0, and `regionTime`, `traceId` and `locusTime` before.
+The plugin reads only these. looptrace writes two more, which the plugin leaves out: the regional timepoint and the timepoint as the run numbers them, `ref_timepoint` and `timepoint` since v0.27.0, and `regionTime` and `locusTime` before.
 
 ### Frequently asked questions (FAQ)
 1. __Why blue and yellow as the colors for QC-fail and QC-pass (respectively) spots?__\
@@ -90,6 +99,8 @@ The plugin reads only these. looptrace writes three more first, which the plugin
     `image` holds the locus spots' images, `QC fail` the points of the spots that failed QC, and `QC pass` those of the spots that passed. A folder without a QC fail or QC pass CSV has no layer of that name. If you drag in another folder without clearing the layers, napari tells its layers apart from the first folder's by a number in brackets, such as `QC pass [1]`.
 1. __Why are some points a different shape or size?__\
     A star represents the center of the locus point's Gaussian fit when viewing the $z$-slice nearest that center, the slice that holds it; a center halfway between two slices is starred in the upper one. A center beyond the image's deepest slice, as near the edge of a spot's box, is starred in that deepest slice. In all other slices/planes, a circle/dot is used instead of a star.
+1. __Why is a point drawn on another trace's images?__\
+    In a run of looptrace before v0.27.0, the image doesn't name its traces, and the points are placed by the trace index each CSV counted on its own: see [which trace a point is drawn on](#which-trace-a-point-is-drawn-on). From v0.27.0, each point is drawn on its trace's slice.
 1. __Why are some slices entirely empty?__\
     This can happen when the bounding box for the region went outside actual image boundaries, resulting in a case of unextractable data.
 1. __Why do some slices lack a point at all?__\

@@ -1,14 +1,18 @@
 """Reading locus-specific spots and points data from looptrace for visualisation in napari"""
 
 import csv
+import dataclasses
+import json
 import logging
 import os
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 
 from expression import Option, Result, identity, result
 from expression.collections.seq import choose
+from gertils.types import TraceIdFrom0 as TraceId
 from gertils.zarr_tools import read_zarr
 
 from ._const import (
@@ -37,6 +41,10 @@ logger = logging.getLogger(__name__)
 # The name of the layer of the locus spots' images; each points layer is named by its QC
 # status.
 IMAGE_LAYER_NAME = "image"
+
+# The attribute of the image's array that names the trace of each slice along the array's
+# first axis, in slice order: a list of trace IDs. looptrace writes it from v0.27.0.
+TRACE_IDS_ATTRIBUTE = "trace_ids"
 
 # The visualisation block's name, in each spelling looptrace has given it, for messages
 _VISUALISATION_BLOCK_SUFFIXES_TEXT = " or ".join(
@@ -193,25 +201,9 @@ def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, P
                         )
 
                     def parse(_: PathOrPaths) -> list[ImageLayer | PointsLayer]:
-                        image = read_zarr(potential_zarr)
-                        image_layer: ImageLayer = (
-                            image,
-                            {"name": IMAGE_LAYER_NAME},
-                            "image",
+                        return _read_layers(
+                            potential_zarr, fail_path=fail_path, pass_path=pass_path
                         )
-                        # The image's axes end in z, y and x, as a point's coordinates
-                        # do, so a point is drawn through all the image's z slices.
-                        z_max: int = image.shape[-3] - 1
-
-                        def build_points_layer(csv_path: Path) -> PointsLayer:
-                            return build_single_file_points_layer(csv_path, z_max=z_max)
-
-                        maybe_layers: list[Option[ImageLayer | PointsLayer]] = [
-                            Option.Some(image_layer),
-                            fail_path.map(build_points_layer),
-                            pass_path.map(build_points_layer),
-                        ]
-                        return list(choose(identity)(maybe_layers))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]
 
                     return parse
                 case []:
@@ -230,6 +222,31 @@ def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, P
                 path=path,
                 why=f"Not exactly 1 key, but rather {len(keyed_paths)} keys, were found: {', '.join(keyed_paths.keys())}",
             )
+
+
+def _read_layers(
+    zarr_path: Path, *, fail_path: Option[Path], pass_path: Option[Path]
+) -> list[ImageLayer | PointsLayer]:
+    """Read the image, and the points of each QC status that has a CSV, as napari layers."""
+    image = read_zarr(zarr_path)
+    image_layer: ImageLayer = (image, {"name": IMAGE_LAYER_NAME}, "image")
+    # The image's axes end in z, y and x, as a point's coordinates do, so a point is
+    # drawn through all the image's z slices.
+    z_max: int = image.shape[-3] - 1
+    # Its first axis holds the traces.
+    slice_of_trace = _read_slice_of_trace(zarr_path, n_slices=image.shape[0])
+
+    def build_points_layer(csv_path: Path) -> PointsLayer:
+        return build_single_file_points_layer(
+            csv_path, z_max=z_max, slice_of_trace=slice_of_trace
+        )
+
+    maybe_layers: list[Option[ImageLayer | PointsLayer]] = [
+        Option.Some(image_layer),
+        fail_path.map(build_points_layer),
+        pass_path.map(build_points_layer),
+    ]
+    return list(choose(identity)(maybe_layers))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]
 
 
 def _collect_keyed_paths(folder: Path) -> dict[str, list[Path]]:
@@ -336,7 +353,12 @@ def _hint_at_the_folder_to_drop(folder: Path, basic_reason: str) -> str:
     )
 
 
-def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer:
+def build_single_file_points_layer(
+    path: PathLike,
+    *,
+    z_max: int,
+    slice_of_trace: Optional[Mapping[int, int]] = None,
+) -> PointsLayer:
     """Build the points layer of a QC pass or fail CSV.
 
     Parameters
@@ -347,6 +369,11 @@ def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer
         The deepest z slice of the image the points are drawn on, counted from 0. Each
         point is drawn in each slice from 0 to this one, and starred in the one nearest
         it, or in this one if the nearest is deeper.
+    slice_of_trace : Mapping of int to int, optional, default: None
+        The slice of each trace, by its ID, along the image's first axis. Each point is
+        placed on the slice of its row's trace ID, and a row whose trace ID has no
+        slice is left out. Without it, each point is placed on the slice its row's
+        trace index names.
 
     Returns
     -------
@@ -378,14 +405,31 @@ def build_single_file_points_layer(path: PathLike, *, z_max: int) -> PointsLayer
     if qc == QCStatus.PASS:
         logger.debug("Will parse as QC-pass: %s", path)
         color = PointColor.GOLDENROD
+        records = parser.parse_all_qcpass(path)
+        if slice_of_trace is not None:
+            records = [
+                r
+                for r in _place_by_trace_id(records, slice_of_trace, source=path)
+                if r is not None
+            ]
         point_records, center_flags, extra_meta = records_to_qcpass_layer_data(
-            parser.parse_all_qcpass(path), z_max=z_max
+            records, z_max=z_max
         )
     else:
         logger.debug("Will parse as QC-fail: %s", path)
         color = PointColor.DEEP_SKY_BLUE
+        record_qc_pairs = parser.parse_all_qcfail(path)
+        if slice_of_trace is not None:
+            placed = _place_by_trace_id(
+                [r for r, _ in record_qc_pairs], slice_of_trace, source=path
+            )
+            record_qc_pairs = [
+                (r, codes)
+                for r, (_, codes) in zip(placed, record_qc_pairs, strict=True)
+                if r is not None
+            ]
         point_records, center_flags, extra_meta = records_to_qcfail_layer_data(
-            parser.parse_all_qcfail(path), z_max=z_max
+            record_qc_pairs, z_max=z_max
         )
 
     color_meta = {"border_color": color.value, "face_color": color.value}
@@ -439,6 +483,129 @@ def records_to_qcfail_layer_data(
         "properties": {"failCodes": codes},
     }
     return points, center_flags, params
+
+
+def _place_by_trace_id(
+    records: list[PointRecord], slice_of_trace: Mapping[int, int], *, source: PathLike
+) -> list[Optional[PointRecord]]:
+    """Move each record to the slice of its trace ID, or give None for it if its trace has no slice.
+
+    A record whose trace index names another slice is moved all the same: looptrace
+    before v0.27.0 counted the trace index in each file on its own, so that a trace
+    missing from a file moved each later trace onto another trace's slice. Each kind of
+    mismatch is warned about once per file.
+    """
+    placed: list[Optional[PointRecord]] = []
+    moved: int = 0
+    for record in records:
+        trace_slice: Optional[int] = slice_of_trace.get(record.trace_id.get)
+        if trace_slice is None:
+            placed.append(None)
+            continue
+        if trace_slice != record.trace_index.get:
+            moved += 1
+        placed.append(dataclasses.replace(record, trace_index=TraceId(trace_slice)))
+    if moved:
+        logger.warning(
+            "%d of %d rows name a trace index other than the slice of their trace ID in"
+            " the image's %s, so they are placed on that slice: %s",
+            moved,
+            len(records),
+            TRACE_IDS_ATTRIBUTE,
+            source,
+        )
+    left_out: int = sum(r is None for r in placed)
+    if left_out:
+        logger.warning(
+            "%d of %d rows have a trace ID that the image's %s lacks, so they are left"
+            " out: %s",
+            left_out,
+            len(records),
+            TRACE_IDS_ATTRIBUTE,
+            source,
+        )
+    return placed
+
+
+def _read_slice_of_trace(store: Path, *, n_slices: int) -> Optional[dict[int, int]]:
+    """Map each trace's ID to its slice along the image's first axis, by the array's trace IDs.
+
+    None if the array names no trace IDs, as before looptrace v0.27.0, or names them
+    in a way that doesn't give each slice one trace; each point is then placed on the
+    slice its row's trace index names.
+    """
+    try:
+        trace_ids: object = _read_array_attributes(store).get(TRACE_IDS_ATTRIBUTE)
+    except (OSError, ValueError) as error:
+        logger.warning(
+            "Could not read the attributes of the image's array, so each point is"
+            " placed on the slice its row's trace index names: %s: %s",
+            store,
+            error,
+        )
+        return None
+    if trace_ids is None:
+        logger.info(
+            "The image's array names no %s, so each point is placed on the slice its"
+            " row's trace index names, which in runs of looptrace before v0.27.0 may be"
+            " another trace's: %s",
+            TRACE_IDS_ATTRIBUTE,
+            store,
+        )
+        return None
+    listed: list[object] = (
+        cast("list[object]", trace_ids) if isinstance(trace_ids, list) else []
+    )
+    ids: list[int] = [
+        t for t in listed if isinstance(t, int) and not isinstance(t, bool)
+    ]
+    # A list of distinct integers, one for each slice
+    if not (
+        isinstance(trace_ids, list)
+        and len(ids) == len(listed) == len(set(ids)) == n_slices
+    ):
+        logger.warning(
+            "The image's %s don't name one distinct trace ID for each of its %d slices"
+            " along its first axis, so they are ignored, and each point is placed on"
+            " the slice its row's trace index names: %s",
+            TRACE_IDS_ATTRIBUTE,
+            n_slices,
+            store,
+        )
+        return None
+    return {trace_id: i for i, trace_id in enumerate(ids)}
+
+
+def _read_array_attributes(store: Path) -> dict[str, object]:
+    """Read the attributes of the image's array: the store itself, or its member 0.
+
+    The attributes are read from the metadata files, as zarr format 3 (``zarr.json``)
+    and format 2 (``.zattrs`` beside ``.zarray``) lay them out, of the same array that
+    ``read_zarr`` reads the image from.
+    """
+    for folder in (store, store / "0"):
+        format_3_metadata = folder / "zarr.json"
+        if format_3_metadata.is_file():
+            metadata = _json_object(format_3_metadata)
+            if metadata.get("node_type") == "array":
+                return _as_json_object(metadata.get("attributes"))
+        elif (folder / ".zarray").is_file():
+            format_2_attributes = folder / ".zattrs"
+            return (
+                _json_object(format_2_attributes)
+                if format_2_attributes.is_file()
+                else {}
+            )
+    return {}
+
+
+def _json_object(path: Path) -> dict[str, object]:
+    """Read a JSON file, giving an empty object for anything but an object."""
+    return _as_json_object(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _as_json_object(value: object) -> dict[str, object]:
+    return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
 def _do_not_parse(*, path: PathLike, why: str, level: int = logging.DEBUG) -> None:

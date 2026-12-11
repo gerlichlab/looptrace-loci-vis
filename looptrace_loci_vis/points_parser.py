@@ -68,8 +68,10 @@ class PointsColumns:
 
     Parameters
     ----------
+    trace_id : str
+        The trace's ID in the run.
     trace_index : str
-        The trace, counted from 0 within the file.
+        The trace's slice along the first axis of the image.
     ref_timepoint_index : str
         The regional timepoint, counted from 0 within the trace group.
     timepoint_index : str
@@ -81,6 +83,7 @@ class PointsColumns:
 
     """
 
+    trace_id: str
     trace_index: str
     ref_timepoint_index: str
     timepoint_index: str
@@ -104,6 +107,7 @@ class PointsColumns:
 
         """
         point_columns = (
+            self.trace_id,
             self.trace_index,
             self.ref_timepoint_index,
             self.timepoint_index,
@@ -118,6 +122,7 @@ class HeadedTraceTimePointParser(IterativePointsParser[PathLike, MappingLike]):
     """Something capable of parsing a headed CSV of QC-pass/-fail points records, by the column names of looptrace v0.27.0 and later"""
 
     COLUMNS: ClassVar[PointsColumns] = PointsColumns(
+        trace_id="trace_id",
         trace_index="trace_index",
         ref_timepoint_index="ref_timepoint_index",
         timepoint_index="timepoint_index",
@@ -138,7 +143,8 @@ class HeadedTraceTimePointParser(IterativePointsParser[PathLike, MappingLike]):
         columns = cls.COLUMNS
         # A cell is whatever scalar pandas read, so only int() and float() can tell
         # whether it converts.
-        trace = TraceId(int(record[columns.trace_index]))  # pyright: ignore[reportArgumentType]
+        trace_id = TraceId(int(record[columns.trace_id]))  # pyright: ignore[reportArgumentType]
+        trace_index = TraceId(int(record[columns.trace_index]))  # pyright: ignore[reportArgumentType]
         region_time = Timepoint(int(record[columns.ref_timepoint_index]))  # pyright: ignore[reportArgumentType]
         timepoint = Timepoint(int(record[columns.timepoint_index]))  # pyright: ignore[reportArgumentType]
         z = float(record[columns.z])  # pyright: ignore[reportArgumentType]
@@ -146,7 +152,11 @@ class HeadedTraceTimePointParser(IterativePointsParser[PathLike, MappingLike]):
         x = float(record[columns.x])  # pyright: ignore[reportArgumentType]
         point = ImagePoint3D(z=z, y=y, x=x)
         return PointRecord(
-            trace_id=trace, region_time=region_time, timepoint=timepoint, point=point
+            trace_id=trace_id,
+            trace_index=trace_index,
+            region_time=region_time,
+            timepoint=timepoint,
+            point=point,
         )
 
     @classmethod
@@ -167,6 +177,7 @@ class HeadedTraceTimePointParserBeforeV027(HeadedTraceTimePointParser):
     """Something capable of parsing a headed CSV of QC-pass/-fail points records, by the column names of looptrace before v0.27.0"""
 
     COLUMNS: ClassVar[PointsColumns] = PointsColumns(
+        trace_id="traceId",
         trace_index="traceIndex",
         ref_timepoint_index="regionIndex",
         timepoint_index="timeIndex",

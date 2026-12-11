@@ -3,7 +3,7 @@
 import logging
 from enum import Enum
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import pytest
@@ -17,6 +17,7 @@ from looptrace_loci_vis._const import (
     LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES as VISUALISATION_BLOCK_SUFFIXES,
 )
 from looptrace_loci_vis._const import PointColor
+from looptrace_loci_vis._types import LayerParams
 from looptrace_loci_vis.reader import QCStatus, get_reader
 
 # looptrace spells the block the British way before v0.27.0, and the US way since.
@@ -70,13 +71,25 @@ CSV_ROWS = {
 IMAGE_SHAPE = (2, 3, 4, 12, 24, 24)
 
 
-def write_zarr(folder: Path, key: str, *, zarr_format: Literal[2, 3] = 2) -> None:
+def write_zarr(
+    folder: Path,
+    key: str,
+    *,
+    zarr_format: Literal[2, 3] = 2,
+    trace_ids: object = None,
+    n_traces: int = IMAGE_SHAPE[0],
+) -> None:
     """Write the image as looptrace publishes it: a ZARR array inside a folder that is a ZARR group.
 
-    The store is in the given zarr format, 2 unless told otherwise.
+    The store is in the given zarr format, 2 unless told otherwise. Given trace IDs,
+    the array names them as its trace_ids.
     """
     root = zarr.open_group(str(folder), mode="a", zarr_format=zarr_format)
-    root.zeros(name=f"{key}.zarr", shape=IMAGE_SHAPE, dtype="uint16")
+    array = root.zeros(
+        name=f"{key}.zarr", shape=(n_traces, *IMAGE_SHAPE[1:]), dtype="uint16"
+    )
+    if trace_ids is not None:
+        array.attrs["trace_ids"] = cast("Any", trace_ids)
 
 
 def write_csv_lines(
@@ -91,13 +104,20 @@ def write_csv_lines(
 
 
 def write_zarr_with_array_at_0(
-    folder: Path, key: str, *, zarr_format: Literal[2, 3]
+    folder: Path,
+    key: str,
+    *,
+    zarr_format: Literal[2, 3],
+    trace_ids: object = None,
+    n_traces: int = IMAGE_SHAPE[0],
 ) -> None:
     """Write the image as a ZARR group whose array is its member ``0``, the other layout read."""
     group = zarr.open_group(
         str(folder / f"{key}.zarr"), mode="a", zarr_format=zarr_format
     )
-    group.zeros(name="0", shape=IMAGE_SHAPE, dtype="uint16")
+    array = group.zeros(name="0", shape=(n_traces, *IMAGE_SHAPE[1:]), dtype="uint16")
+    if trace_ids is not None:
+        array.attrs["trace_ids"] = cast("Any", trace_ids)
 
 
 def write_csvs(folder: Path, key: str, *, naming: Naming = Naming.SINCE_V0_27) -> None:
@@ -607,6 +627,9 @@ def test_the_bundled_example_is_read():
     (image, _, _), (failures, fail_params, _), (passes, pass_params, _) = layers
     assert isinstance(image, np.ndarray)
     assert image.shape == (2, 1, 4, 12, 24, 24)
+    # The array names its traces, 4 and 9, and each point is on its trace's slice.
+    assert {row[0] for row in stars(passes, pass_params)} == {0, 1}
+    assert {row[0] for row in stars(failures, fail_params)} == {0, 1}
     # 4 spots of each status, each a star in the slice of its center, and drawn in each of
     # the 12 slices
     assert cast("list[str]", pass_params["symbol"]).count("*") == 4  # noqa: PLR2004
@@ -649,3 +672,192 @@ def test_a_point_is_starred_in_the_slice_nearest_it_and_drawn_in_every_slice(
     [_, (points, params, _)] = reader(dragged)
     assert points == [pytest.approx(row) for row in through_z(1, 2, 0, 16.7, 8.7)]
     assert params["symbol"] == ["*" if i == star_slice else "o" for i in Z_SLICES]
+
+
+# The traces of the image's slices along its first axis, in slice order
+TRACE_IDS = [10, 20, 30]
+
+
+def write_points(
+    folder: Path,
+    status: QCStatus,
+    rows: list[tuple[int, int, float]],
+    *,
+    naming: Naming = Naming.SINCE_V0_27,
+) -> None:
+    """Write the CSV of the given status, a point for each trace ID, trace index and z."""
+    code = ",R" if status == QCStatus.FAIL else ""
+    lines = [
+        naming.header(status),
+        *(
+            f"83,{trace_id},1,{trace_index},2,0,{z},16.7,8.7{code}"
+            for trace_id, trace_index, z in rows
+        ),
+    ]
+    (folder / f"P0001.qc{status.value}.csv").write_text("\n".join(lines) + "\n")
+
+
+def stars(points: object, params: LayerParams) -> list[list[float]]:
+    """The rows of the points' stars: one for each point, in the slice nearest it."""
+    return [
+        row
+        for row, symbol in zip(
+            cast("list[list[float]]", points),
+            cast("list[str]", params["symbol"]),
+            strict=True,
+        )
+        if symbol == "*"
+    ]
+
+
+def star(trace_slice: int, z: int) -> list[float]:
+    """A star's row: the trace's slice, the regional timepoint and timepoint, z, y and x."""
+    return [trace_slice, 2, 0, z, 16.7, 8.7]
+
+
+def warnings_in(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("array_at_0", [False, True], ids=["array", "array-at-0"])
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("naming", list(Naming))
+def test_each_point_is_placed_on_the_slice_of_its_trace_id(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    naming: Naming,
+    zarr_format: Literal[2, 3],
+    array_at_0: bool,  # noqa: FBT001
+):
+    """As looptrace writes the files from v0.27.0: trace 30's trace index is its slice, 2, though trace 20 has no QC pass point."""
+    dragged = tmp_path / "P0001"
+    if array_at_0:
+        write_zarr_with_array_at_0(
+            dragged,
+            "P0001",
+            zarr_format=zarr_format,
+            trace_ids=TRACE_IDS,
+            n_traces=len(TRACE_IDS),
+        )
+    else:
+        write_zarr(
+            dragged,
+            "P0001",
+            zarr_format=zarr_format,
+            trace_ids=TRACE_IDS,
+            n_traces=len(TRACE_IDS),
+        )
+    write_points(dragged, QCStatus.PASS, [(10, 0, 3.0), (30, 2, 5.0)], naming=naming)
+    write_points(dragged, QCStatus.FAIL, [(20, 1, 4.0)], naming=naming)
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _, (failures, fail_params, _), (passes, pass_params, _) = reader(dragged)
+    assert stars(passes, pass_params) == [star(0, 3), star(2, 5)]
+    assert stars(failures, fail_params) == [star(1, 4)]
+    assert not warnings_in(caplog)
+    assert "trace_ids" not in caplog.text
+
+
+def test_a_trace_index_counted_in_its_file_alone_gives_way_to_the_trace_id(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """As looptrace counted the trace index before v0.27.0: trace 30 is the second trace with a QC pass point."""
+    dragged = tmp_path / "P0001"
+    write_zarr(dragged, "P0001", trace_ids=TRACE_IDS, n_traces=len(TRACE_IDS))
+    write_points(dragged, QCStatus.PASS, [(10, 0, 3.0), (30, 1, 5.0)])
+    write_points(dragged, QCStatus.FAIL, [(20, 0, 4.0)])
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _, (failures, fail_params, _), (passes, pass_params, _) = reader(dragged)
+    assert stars(passes, pass_params) == [star(0, 3), star(2, 5)]
+    assert stars(failures, fail_params) == [star(1, 4)]
+    # One warning for each file
+    moved = (
+        "rows name a trace index other than the slice of their trace ID in the image's"
+        " trace_ids, so they are placed on that slice"
+    )
+    assert warnings_in(caplog) == [
+        f"1 of 1 {moved}: {dragged / 'P0001.qcfail.csv'}",
+        f"1 of 2 {moved}: {dragged / 'P0001.qcpass.csv'}",
+    ]
+
+
+@pytest.mark.parametrize("status", [QCStatus.PASS, QCStatus.FAIL])
+def test_a_row_whose_trace_id_the_image_lacks_is_left_out(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, status: QCStatus
+):
+    dragged = tmp_path / "P0001"
+    write_zarr(dragged, "P0001", trace_ids=TRACE_IDS, n_traces=len(TRACE_IDS))
+    write_points(
+        dragged, status, [(10, 0, 3.0), (99, 1, 4.0), (40, 1, 4.0), (30, 2, 5.0)]
+    )
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        [_, (points, params, _)] = reader(dragged)
+    assert stars(points, params) == [star(0, 3), star(2, 5)]
+    # Each kept point is drawn in every slice.
+    assert len(points) == 2 * len(Z_SLICES)
+    left_out = (
+        "rows have a trace ID that the image's trace_ids lacks, so they are left out"
+    )
+    csv = dragged / f"P0001.qc{status.value}.csv"
+    assert warnings_in(caplog) == [f"2 of 4 {left_out}: {csv}"]
+
+
+def test_without_trace_ids_each_point_is_placed_by_its_trace_index(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """As for every run before looptrace v0.27.0, where the trace index may name another trace's slice."""
+    dragged = tmp_path / "P0001"
+    write_zarr(dragged, "P0001", n_traces=len(TRACE_IDS))
+    write_points(dragged, QCStatus.PASS, [(10, 0, 3.0), (30, 1, 5.0)])
+    write_points(dragged, QCStatus.FAIL, [(20, 0, 4.0)])
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _, (failures, fail_params, _), (passes, pass_params, _) = reader(dragged)
+    assert stars(passes, pass_params) == [star(0, 3), star(1, 5)]
+    assert stars(failures, fail_params) == [star(0, 4)]
+    assert not warnings_in(caplog)
+    # Said once for the folder, not once for each file
+    [info] = [r for r in caplog.records if "trace_ids" in r.getMessage()]
+    assert info.levelno == logging.INFO
+    assert "looptrace before v0.27.0" in info.getMessage()
+
+
+@pytest.mark.parametrize(
+    "trace_ids",
+    [[10, 20], [10, 10, 30], ["10", "20", "30"], [10, True, 30], 5, {"10": 0}],
+    ids=["too-few", "repeated", "strings", "bool", "number", "object"],
+)
+def test_trace_ids_that_name_no_one_trace_for_each_slice_are_ignored(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, trace_ids: object
+):
+    dragged = tmp_path / "P0001"
+    write_zarr(dragged, "P0001", trace_ids=trace_ids, n_traces=len(TRACE_IDS))
+    write_points(dragged, QCStatus.PASS, [(10, 0, 3.0), (30, 1, 5.0)])
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        [_, (passes, pass_params, _)] = reader(dragged)
+    assert stars(passes, pass_params) == [star(0, 3), star(1, 5)]
+    [warning] = warnings_in(caplog)
+    assert "don't name one distinct trace ID for each of its" in warning

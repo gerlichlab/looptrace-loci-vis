@@ -20,6 +20,9 @@ class PointRecord:
     ----------
     trace_id : TraceIdFrom0
         ID of the trace with which the locus spot is associated.
+    trace_index : TraceIdFrom0
+        The slice of the trace along the first axis of the image the point is
+        drawn on.
     region_time : TimepointFrom0
         Regional barcode imaging timepoint.
     timepoint : TimepointFrom0
@@ -31,6 +34,7 @@ class PointRecord:
     """
 
     trace_id: TraceId
+    trace_index: TraceId
     region_time: Timepoint
     timepoint: Timepoint
     point: ImagePoint3D
@@ -40,6 +44,8 @@ class PointRecord:
         bads: dict[str, object] = {}
         if not isinstance(cast("object", self.trace_id), TraceId):
             bads["trace ID"] = self.trace_id
+        if not isinstance(cast("object", self.trace_index), TraceId):
+            bads["trace index"] = self.trace_index
         if not isinstance(cast("object", self.region_time), Timepoint):
             bads["region index"] = self.region_time
         if not isinstance(cast("object", self.timepoint), Timepoint):
@@ -61,7 +67,7 @@ class PointRecord:
 
         """
         return [
-            self.trace_id.get,
+            self.trace_index.get,
             self.region_time.get,
             self.timepoint.get,
             self.point.z,
