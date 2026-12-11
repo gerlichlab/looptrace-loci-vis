@@ -79,6 +79,7 @@ def test_the_dataclasses_are_among_the_documented_objects():
     names = {name for name, _, _ in DOCUMENTED}
     assert {
         "looptrace_loci_vis.point_record.PointRecord",
+        "looptrace_loci_vis.points_parser.PointsColumns",
     } <= names
 
 

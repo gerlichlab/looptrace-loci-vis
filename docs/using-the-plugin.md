@@ -4,14 +4,17 @@ First, check the general information about [installation and environment](./READ
 ### Quickstart
 To visualise the locus spots, you need to __drag-and-drop a _folder___ into an active Napari window.
 
+To try the plugin without a `looptrace` run, drag the [example folder](../looptrace_loci_vis/examples/), `looptrace_loci_vis/examples/P0001`.
+
 #### From a `looptrace` run
-Drag __one field of view's folder__ from the locus spot visualisation block:
+Drag __one field of view's folder__ from the locus spot visualization block:
 ```text
-Analysis_NNN_<timestamp>/B19_LOCUS_SPOT_VISUALISATION/P0001/
+Analysis_NNN_<timestamp>/B19_LOCUS_SPOT_VISUALIZATION/P0001/
 ```
+looptrace spells the block `B19_LOCUS_SPOT_VISUALIZATION` since v0.27.0, and `B19_LOCUS_SPOT_VISUALISATION` before; the plugin reads both.
 Since looptrace v0.24.0, folders are named after the field of view, `P0001`, or `P0001.TG_<group>` for each trace group, and each holds the image and its QC pass/fail CSVs:
 ```text
-Analysis_NNN_<timestamp>/B19_LOCUS_SPOT_VISUALISATION/P0001/P0001.zarr
+Analysis_NNN_<timestamp>/B19_LOCUS_SPOT_VISUALIZATION/P0001/P0001.zarr
                                                            P0001.qcpass.csv
                                                            P0001.qcfail.csv
 ```
@@ -24,7 +27,7 @@ Analysis_NNN_<timestamp>/
 │                                            P0001__Chr2a.qcfail.csv
 └── B19_LOCUS_SPOT_VISUALISATION/P0001__Chr2a/P0001__Chr2a.zarr
 ```
-The blocks are matched by the end of their names (`_LOCUS_SPOT_VISUALISATION`, `_LOCUS_SPOT_QC_FILTERING`), not by their numbers. If you copy such data elsewhere, keep both block folders side by side.
+The blocks are matched by the end of their names (`_LOCUS_SPOT_VISUALISATION` or `_LOCUS_SPOT_VISUALIZATION`, and `_LOCUS_SPOT_QC_FILTERING`), not by their numbers. If you copy such data elsewhere, keep both block folders side by side.
 
 Dragging the QC filtering block's folder, or a whole block folder, loads no layers.
 
@@ -33,6 +36,8 @@ A folder can instead hold the items itself:
 * ZARR (folder) array with name matching the folder it's in (up to the `.zarr` extension)
 * `*.qcfail.csv`: CSV file with coordinate of spot fit centers, and column encoding QC fail reasons
 * `*.qcpass.csv`: same as QC fail file, but without column for failures
+
+The CSVs need a header, with [the columns of one of looptrace's namings](#the-columns-of-the-qc-passfail-csvs).
 
 The prefixes of these filenames must match the name of the folder they're in.
 Either CSV may be missing, but not both: a folder holding only a ZARR is refused, as it has no points to show.
@@ -57,8 +62,21 @@ For each new unit/collection of data to view, you'll need to clear the layers fr
 * Each image file should have a `.zarr` extension.
 * Each points file should have a `.qc(pass|fail).csv` extension.
 * Each `.zarr` should either be an array itself, or have a single `0` subfolder that is one. An array in zarr format 3 has a `zarr.json` immediately inside it, and one in zarr format 2 a `.zarray`; the plugin reads both formats.
-* Each points file should have a header, with at least the columns `traceIndex`, `regionIndex`, `timeIndex`, `z`, `y` and `x`, plus `failCode` in the QC-fail file.
+* Each points file should have a header, with [the columns of one of looptrace's namings](#the-columns-of-the-qc-passfail-csvs). If no naming has all its columns in a CSV's header, the plugin declines the folder, as it declines any folder that isn't a locus spot folder: napari doesn't open it with this plugin, and may offer it to another reader. The reason is logged at debug level, by the logger `looptrace_loci_vis.reader`.
 * Ensure that "continuous" rather than "once" is selected for the "auto-contrast" setting in the upper-left area of the Napari window.
+
+### The columns of the QC pass/fail CSVs
+looptrace renamed the columns of the CSVs in v0.27.0. The plugin reads either naming, and tells which a file has by its header:
+
+| The column holds | looptrace v0.27.0 and later | looptrace before v0.27.0 |
+| --- | --- | --- |
+| the trace, counted from 0 within the file | `trace_index` | `traceIndex` |
+| the regional timepoint, counted from 0 within the trace group | `ref_timepoint_index` | `regionIndex` |
+| the timepoint, counted from 0 among the region's timepoints (among all timepoints without a locus grouping) | `timepoint_index` | `timeIndex` |
+| the center of the spot's fit in its box, in pixels | `z_box_px`, `y_box_px`, `x_box_px` | `z`, `y`, `x` |
+| the codes of the QC checks the spot fails, in the QC fail file only | `fail_code` | `failCode` |
+
+The plugin reads only these. looptrace writes three more first, which the plugin leaves out: the regional timepoint, the trace ID and the timepoint as the run numbers them, `ref_timepoint`, `trace_id` and `timepoint` since v0.27.0, and `regionTime`, `traceId` and `locusTime` before.
 
 ### Frequently asked questions (FAQ)
 1. __Why blue and yellow as the colors for QC-fail and QC-pass (respectively) spots?__\

@@ -1,21 +1,27 @@
 """Tests for which dragged folders the reader accepts, and where it finds the files for the layers."""
 
 import logging
+from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
+import numpy as np
 import pytest
 import zarr
 
+import looptrace_loci_vis
 from looptrace_loci_vis._const import (
     LOCUS_SPOT_QC_FILTERING_BLOCK_SUFFIX as QC_FILTERING_BLOCK_SUFFIX,
 )
 from looptrace_loci_vis._const import (
-    LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX as VISUALISATION_BLOCK_SUFFIX,
+    LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES as VISUALISATION_BLOCK_SUFFIXES,
 )
+from looptrace_loci_vis._const import PointColor
 from looptrace_loci_vis.reader import QCStatus, get_reader
 
+# looptrace spells the block the British way before v0.27.0, and the US way since.
 VISUALISATION_BLOCK = "B19_LOCUS_SPOT_VISUALISATION"
+VISUALIZATION_BLOCK = "B19_LOCUS_SPOT_VISUALIZATION"
 QC_FILTERING_BLOCK = "B17_LOCUS_SPOT_QC_FILTERING"
 
 # Before looptrace v0.24.0, the folder name is <fov>__<region name>, and just <fov>__
@@ -25,17 +31,43 @@ KEYS = ["P0001__Chr2a", "P0001__"]
 CURRENT_KEYS = ["P0001", "P0001.TG_g"]
 
 
-CSV_LINES = {
-    QCStatus.PASS: [
-        "regionTime,traceId,locusTime,traceIndex,regionIndex,timeIndex,z,y,x",
-        "83,1,1,0,0,0,8.2,16.7,8.7",
-        "83,1,5,0,0,1,9.0,15.0,10.5",
-    ],
-    QCStatus.FAIL: [
-        "regionTime,traceId,locusTime,traceIndex,regionIndex,timeIndex,z,y,x,failCode",
-        "83,1,3,0,0,1,9.7,15.8,8.8,z",
-    ],
+class Naming(Enum):
+    """The column names of the QC pass/fail CSVs, by the looptrace releases that write them"""
+
+    BEFORE_V0_27 = "before-v0.27.0"
+    SINCE_V0_27 = "since-v0.27.0"
+
+    def header(self, status: QCStatus) -> str:
+        """The header of a CSV of the given QC status"""
+        columns: str
+        fail_code: str
+        match self:
+            case Naming.BEFORE_V0_27:
+                columns = "regionTime,traceId,locusTime,traceIndex,regionIndex,timeIndex,z,y,x"
+                fail_code = "failCode"
+            case Naming.SINCE_V0_27:
+                columns = "ref_timepoint,trace_id,timepoint,trace_index,ref_timepoint_index,timepoint_index,z_box_px,y_box_px,x_box_px"
+                fail_code = "fail_code"
+        return f"{columns},{fail_code}" if status == QCStatus.FAIL else columns
+
+    @property
+    def block(self) -> str:
+        """The block that holds a field of view's folder, in the releases that write this naming"""
+        return (
+            VISUALISATION_BLOCK if self == Naming.BEFORE_V0_27 else VISUALIZATION_BLOCK
+        )
+
+
+# The values of the columns read differ from each other, and from those of the columns
+# beside them that aren't read (the regional timepoint, the trace ID and the timepoint),
+# so that a column read in place of another shows.
+CSV_ROWS = {
+    QCStatus.PASS: ["83,7,1,1,2,0,8.2,16.7,8.7", "83,7,5,1,2,3,9.0,15.0,10.5"],
+    QCStatus.FAIL: ["83,7,3,1,2,1,9.7,15.8,8.8,R S"],
 }
+
+# trace, regional timepoint, timepoint, z, y, x: as many of each as the points need
+IMAGE_SHAPE = (2, 3, 4, 12, 24, 24)
 
 
 def write_zarr(folder: Path, key: str, *, zarr_format: Literal[2, 3] = 2) -> None:
@@ -44,11 +76,17 @@ def write_zarr(folder: Path, key: str, *, zarr_format: Literal[2, 3] = 2) -> Non
     The store is in the given zarr format, 2 unless told otherwise.
     """
     root = zarr.open_group(str(folder), mode="a", zarr_format=zarr_format)
-    root.zeros(name=f"{key}.zarr", shape=(1, 1, 2, 12, 24, 24), dtype="uint16")
+    root.zeros(name=f"{key}.zarr", shape=IMAGE_SHAPE, dtype="uint16")
 
 
-def write_csv_lines(folder: Path, key: str, status: QCStatus) -> None:
-    lines = CSV_LINES[status]
+def write_csv_lines(
+    folder: Path,
+    key: str,
+    status: QCStatus,
+    *,
+    naming: Naming = Naming.SINCE_V0_27,
+) -> None:
+    lines = [naming.header(status), *CSV_ROWS[status]]
     (folder / f"{key}.qc{status.value}.csv").write_text("\n".join(lines) + "\n")
 
 
@@ -59,13 +97,13 @@ def write_zarr_with_array_at_0(
     group = zarr.open_group(
         str(folder / f"{key}.zarr"), mode="a", zarr_format=zarr_format
     )
-    group.zeros(name="0", shape=(1, 1, 2, 12, 24, 24), dtype="uint16")
+    group.zeros(name="0", shape=IMAGE_SHAPE, dtype="uint16")
 
 
-def write_csvs(folder: Path, key: str) -> None:
+def write_csvs(folder: Path, key: str, *, naming: Naming = Naming.SINCE_V0_27) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    write_csv_lines(folder=folder, key=key, status=QCStatus.PASS)
-    write_csv_lines(folder=folder, key=key, status=QCStatus.FAIL)
+    write_csv_lines(folder=folder, key=key, status=QCStatus.PASS, naming=naming)
+    write_csv_lines(folder=folder, key=key, status=QCStatus.FAIL, naming=naming)
 
 
 def get_expected_layer_types(qc_statuses: list[QCStatus]) -> list[str]:
@@ -81,11 +119,12 @@ def get_expected_layer_types(qc_statuses: list[QCStatus]) -> list[str]:
     return ["image", *points_layer_names]
 
 
+@pytest.mark.parametrize("block", [VISUALISATION_BLOCK, VISUALIZATION_BLOCK])
 @pytest.mark.parametrize("key", KEYS)
 def test_visualisation_with_no_qc_filtering_folder_is_not_read(
-    tmp_path: Path, key: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, key: str, block: str, caplog: pytest.LogCaptureFixture
 ):
-    dragged = tmp_path / VISUALISATION_BLOCK / key
+    dragged = tmp_path / block / key
     write_zarr(dragged, key)
 
     with caplog.at_level(logging.DEBUG):
@@ -112,7 +151,12 @@ def test_visualisation_folder_with_csvs_from_qc_filtering_block_is_read(
     qc_filtering_block_folder = tmp_path / QC_FILTERING_BLOCK / key
     qc_filtering_block_folder.mkdir(parents=True, exist_ok=True)
     for qc_status in fail_statuses_to_write:
-        write_csv_lines(folder=qc_filtering_block_folder, key=key, status=qc_status)
+        write_csv_lines(
+            folder=qc_filtering_block_folder,
+            key=key,
+            status=qc_status,
+            naming=Naming.BEFORE_V0_27,
+        )
 
     reader = get_reader(dragged)
 
@@ -122,6 +166,7 @@ def test_visualisation_folder_with_csvs_from_qc_filtering_block_is_read(
     assert [layer_type for _, _, layer_type in layers] == expected_layer_types
 
 
+@pytest.mark.parametrize("naming", list(Naming))
 @pytest.mark.parametrize("zarr_format", [2, 3])
 @pytest.mark.parametrize("key", KEYS)
 @pytest.mark.parametrize(
@@ -134,11 +179,12 @@ def test_folder_directly_containing_zarr_any_nonempty_subset_of_expected_csvs_is
     key: str,
     fail_statuses_to_write: list[QCStatus],
     zarr_format: Literal[2, 3],
+    naming: Naming,
 ):
     dragged = tmp_path / key
     write_zarr(dragged, key, zarr_format=zarr_format)
     for qc_status in fail_statuses_to_write:
-        write_csv_lines(folder=dragged, key=key, status=qc_status)
+        write_csv_lines(folder=dragged, key=key, status=qc_status, naming=naming)
 
     reader = get_reader(dragged)
 
@@ -148,6 +194,7 @@ def test_folder_directly_containing_zarr_any_nonempty_subset_of_expected_csvs_is
     assert [layer_type for _, _, layer_type in layers] == expected_layer_types
 
 
+@pytest.mark.parametrize("naming", list(Naming))
 @pytest.mark.parametrize("key", CURRENT_KEYS)
 @pytest.mark.parametrize(
     "statuses_to_write",
@@ -155,13 +202,13 @@ def test_folder_directly_containing_zarr_any_nonempty_subset_of_expected_csvs_is
     ids=["pass-only", "fail-only", "pass-and-fail"],
 )
 def test_visualisation_folder_holding_its_own_csvs_is_read(
-    tmp_path: Path, key: str, statuses_to_write: list[QCStatus]
+    tmp_path: Path, key: str, statuses_to_write: list[QCStatus], naming: Naming
 ):
     """From looptrace v0.24.0, the CSVs are beside the ZARR, and the QC filtering block holds no folder per field of view."""
-    dragged = tmp_path / VISUALISATION_BLOCK / key
+    dragged = tmp_path / naming.block / key
     write_zarr(dragged, key)
     for qc_status in statuses_to_write:
-        write_csv_lines(folder=dragged, key=key, status=qc_status)
+        write_csv_lines(folder=dragged, key=key, status=qc_status, naming=naming)
     qc_filtering_block = tmp_path / QC_FILTERING_BLOCK
     qc_filtering_block.mkdir()
     (qc_filtering_block / "run.traces.enriched.filtered.csv").write_text("traceId\n")
@@ -180,8 +227,12 @@ def test_visualisation_folder_holding_its_own_csvs_takes_no_csvs_from_qc_filteri
     """The folder's own CSVs are what it shows, even beside a QC filtering folder of the same name."""
     dragged = tmp_path / VISUALISATION_BLOCK / "P0001"
     write_zarr(dragged, "P0001")
-    write_csv_lines(folder=dragged, key="P0001", status=QCStatus.PASS)
-    write_csvs(tmp_path / QC_FILTERING_BLOCK / "P0001", "P0001")
+    write_csv_lines(
+        folder=dragged, key="P0001", status=QCStatus.PASS, naming=Naming.BEFORE_V0_27
+    )
+    write_csvs(
+        tmp_path / QC_FILTERING_BLOCK / "P0001", "P0001", naming=Naming.BEFORE_V0_27
+    )
 
     reader = get_reader(dragged)
 
@@ -208,18 +259,12 @@ def test_a_missing_csv_is_warned_about(
     assert str(dragged) in caplog.text
 
 
-@pytest.mark.parametrize("in_visualisation_block", [False, True])
+@pytest.mark.parametrize("block", [None, VISUALISATION_BLOCK, VISUALIZATION_BLOCK])
 def test_folder_with_a_zarr_and_no_csv_is_refused(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    in_visualisation_block: bool,  # noqa: FBT001
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, block: str | None
 ):
     """A ZARR alone gives no points to show, and may well be another plugin's to read."""
-    dragged = (
-        tmp_path / VISUALISATION_BLOCK / "P0001"
-        if in_visualisation_block
-        else tmp_path / "P0001"
-    )
+    dragged = tmp_path / "P0001" if block is None else tmp_path / block / "P0001"
     write_zarr(dragged, "P0001")
     # Even a same-named QC filtering folder doesn't help if it holds no CSV.
     (tmp_path / QC_FILTERING_BLOCK / "P0001").mkdir(parents=True)
@@ -246,17 +291,21 @@ def test_zarr_holding_its_array_at_0_is_read(
     assert [layer_type for _, _, layer_type in layers] == ["image", "points", "points"]
     image_layer = layers[0]
     assert image_layer[2] == "image"
-    assert image_layer[0].shape == (1, 1, 2, 12, 24, 24)
+    assert image_layer[0].shape == IMAGE_SHAPE
 
 
+@pytest.mark.parametrize("naming", list(Naming))
 @pytest.mark.parametrize("empty_status", ["pass", "fail"])
 def test_qc_csv_with_only_its_header_gives_an_empty_points_layer(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, empty_status: str
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    empty_status: str,
+    naming: Naming,
 ):
     """A field of view where every spot passed QC, or every spot failed, has a CSV with no rows."""
     dragged = tmp_path / "P0001"
     write_zarr(dragged, "P0001")
-    write_csvs(dragged, "P0001")
+    write_csvs(dragged, "P0001", naming=naming)
     empty_csv = dragged / f"P0001.qc{empty_status}.csv"
     header = empty_csv.read_text().splitlines()[0]
     empty_csv.write_text(header + "\n")
@@ -307,7 +356,11 @@ def test_visualisation_folder_without_same_named_qc_filtering_folder_is_refused(
 ):
     dragged = tmp_path / VISUALISATION_BLOCK / "P0001__Chr2a"
     write_zarr(dragged, "P0001__Chr2a")
-    write_csvs(tmp_path / QC_FILTERING_BLOCK / "P0002__Chr2a", "P0002__Chr2a")
+    write_csvs(
+        tmp_path / QC_FILTERING_BLOCK / "P0002__Chr2a",
+        "P0002__Chr2a",
+        naming=Naming.BEFORE_V0_27,
+    )
 
     with caplog.at_level(logging.DEBUG):
         assert get_reader(dragged) is None
@@ -320,7 +373,7 @@ def test_qc_filtering_folder_is_refused(
 ):
     write_zarr(tmp_path / VISUALISATION_BLOCK / "P0001__Chr2a", "P0001__Chr2a")
     dragged = tmp_path / QC_FILTERING_BLOCK / "P0001__Chr2a"
-    write_csvs(dragged, "P0001__Chr2a")
+    write_csvs(dragged, "P0001__Chr2a", naming=Naming.BEFORE_V0_27)
 
     with caplog.at_level(logging.DEBUG):
         assert get_reader(dragged) is None
@@ -341,19 +394,23 @@ def test_refusing_the_qc_filtering_folder_names_the_one_to_drop(
     """
     write_zarr(tmp_path / VISUALISATION_BLOCK / "P0001__Chr2a", "P0001__Chr2a")
     dragged = tmp_path / QC_FILTERING_BLOCK / "P0001__Chr2a"
-    write_csvs(dragged, "P0001__Chr2a")
+    write_csvs(dragged, "P0001__Chr2a", naming=Naming.BEFORE_V0_27)
 
     with caplog.at_level(logging.DEBUG):
         assert get_reader(dragged) is None
-    assert VISUALISATION_BLOCK_SUFFIX in caplog.text
+    # Runs that publish the CSVs in the QC filtering block spell the visualisation
+    # block the British way, but the hint names the block by both spellings.
+    for suffix in VISUALISATION_BLOCK_SUFFIXES:
+        assert suffix in caplog.text
     assert "P0001__Chr2a' folder of the" in caplog.text
 
 
+@pytest.mark.parametrize("block", [VISUALISATION_BLOCK, VISUALIZATION_BLOCK])
 def test_refusing_a_visualisation_folder_says_the_qc_block_is_missing(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, block: str
 ):
     """The other half: the search happened and found nothing, which the refusal should say."""
-    dragged = tmp_path / VISUALISATION_BLOCK / "P0001__Chr2a"
+    dragged = tmp_path / block / "P0001__Chr2a"
     write_zarr(dragged, "P0001__Chr2a")
 
     with caplog.at_level(logging.DEBUG):
@@ -368,12 +425,12 @@ def test_refusal_counts_the_qc_blocks_it_actually_found(
     """Saying none was found would be false when several were; the message shares the search."""
     dragged = tmp_path / VISUALISATION_BLOCK / "P0001__Chr2a"
     write_zarr(dragged, "P0001__Chr2a")
-    write_csvs(
-        tmp_path / "B17_LOCUS_SPOT_QC_FILTERING" / "P0001__Chr2a", "P0001__Chr2a"
-    )
-    write_csvs(
-        tmp_path / "B18_LOCUS_SPOT_QC_FILTERING" / "P0001__Chr2a", "P0001__Chr2a"
-    )
+    for block in ("B17_LOCUS_SPOT_QC_FILTERING", "B18_LOCUS_SPOT_QC_FILTERING"):
+        write_csvs(
+            tmp_path / block / "P0001__Chr2a",
+            "P0001__Chr2a",
+            naming=Naming.BEFORE_V0_27,
+        )
 
     with caplog.at_level(logging.DEBUG):
         assert get_reader(dragged) is None
@@ -387,7 +444,11 @@ def test_qc_filtering_block_is_not_searched_from_outside_visualisation_block(
 ):
     dragged = tmp_path / "copied" / "P0001__Chr2a"
     write_zarr(dragged, "P0001__Chr2a")
-    write_csvs(tmp_path / QC_FILTERING_BLOCK / "P0001__Chr2a", "P0001__Chr2a")
+    write_csvs(
+        tmp_path / QC_FILTERING_BLOCK / "P0001__Chr2a",
+        "P0001__Chr2a",
+        naming=Naming.BEFORE_V0_27,
+    )
 
     assert get_reader(dragged) is None
 
@@ -399,8 +460,8 @@ def test_more_than_one_qc_filtering_block_is_refused(
     write_zarr(dragged, "P0001__Chr2a")
     csv_folder_1 = tmp_path / "B17_LOCUS_SPOT_QC_FILTERING" / "P0001__Chr2a"
     csv_folder_2 = tmp_path / "B18_LOCUS_SPOT_QC_FILTERING" / "P0001__Chr2a"
-    write_csvs(csv_folder_1, "P0001__Chr2a")
-    write_csvs(csv_folder_2, "P0001__Chr2a")
+    write_csvs(csv_folder_1, "P0001__Chr2a", naming=Naming.BEFORE_V0_27)
+    write_csvs(csv_folder_2, "P0001__Chr2a", naming=Naming.BEFORE_V0_27)
 
     with caplog.at_level(logging.DEBUG):
         assert get_reader(dragged) is None
@@ -426,3 +487,120 @@ def test_points_are_outlined_by_the_names_napari_uses_since_0_5(tmp_path: Path):
             params
         )
         assert not any(name.startswith("edge_") for name in params)
+
+
+# The z slices a point is drawn in: from 0 to the deepest point of its file, 9.0 among the
+# QC pass points and 9.7 among the QC fail ones
+Z_SLICES = range(10)
+
+
+def through_z(
+    trace: int, region: int, time: int, y: float, x: float
+) -> list[list[float]]:
+    """The rows of a point, one per z slice, as the reader gives them."""
+    return [[trace, region, time, z, y, x] for z in Z_SLICES]
+
+
+@pytest.mark.parametrize("with_qcfail", [False, True], ids=["no-qcfail", "qcfail"])
+@pytest.mark.parametrize("naming", list(Naming))
+def test_points_are_read_by_the_column_names_of_their_release(
+    tmp_path: Path,
+    naming: Naming,
+    with_qcfail: bool,  # noqa: FBT001
+):
+    """A folder as each release lays it out, with and without the QC fail CSV that looptrace leaves out when no spot fails."""
+    dragged = tmp_path / naming.block / "P0001"
+    write_zarr(dragged, "P0001", zarr_format=3)
+    write_csv_lines(dragged, "P0001", QCStatus.PASS, naming=naming)
+    if with_qcfail:
+        write_csv_lines(dragged, "P0001", QCStatus.FAIL, naming=naming)
+
+    reader = get_reader(dragged)
+
+    assert reader is not None
+    layers = reader(dragged)
+    assert [layer_type for _, _, layer_type in layers] == (
+        ["image", "points", "points"] if with_qcfail else ["image", "points"]
+    )
+    (image, _, _), *fail_layers, (passes, pass_params, _) = layers
+    assert isinstance(image, np.ndarray)
+    assert image.shape == IMAGE_SHAPE
+
+    # The QC pass points: a star in the slice of the fit's center, its z rounded down, and
+    # a smaller circle in each other slice.
+    exp_passes = [*through_z(1, 2, 0, 16.7, 8.7), *through_z(1, 2, 3, 15.0, 10.5)]
+    assert passes == [pytest.approx(row) for row in exp_passes]
+    exp_centers = [z == 8 for z in Z_SLICES] + [z == 9 for z in Z_SLICES]  # noqa: PLR2004
+    assert pass_params["symbol"] == ["*" if c else "o" for c in exp_centers]
+    assert pass_params["size"] == [1.5 if c else 1.0 for c in exp_centers]
+    assert pass_params["face_color"] == PointColor.GOLDENROD.value
+
+    if with_qcfail:
+        [(failures, fail_params, _)] = fail_layers
+        assert failures == [pytest.approx(row) for row in through_z(1, 2, 1, 15.8, 8.8)]
+        assert fail_params["symbol"] == ["*" if z == 9 else "o" for z in Z_SLICES]  # noqa: PLR2004
+        # The fail codes are shown as text, as they are in the file, in each slice.
+        assert fail_params["properties"] == {"failCodes": ["R S"] * len(Z_SLICES)}
+        assert fail_params["text"] == {
+            "string": "{failCodes}",
+            "color": PointColor.DEEP_SKY_BLUE.value,
+        }
+        assert fail_params["face_color"] == PointColor.DEEP_SKY_BLUE.value
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [
+        # The CSVs looptrace wrote before the plugin's v0.3.0, which the plugin can't read
+        (QCStatus.PASS, "0,1,5.81,19.47,12.17\n0,2,4.12,16.83,16.21\n"),
+        (QCStatus.PASS, ""),
+        # Some of each naming's columns, but not all of either's
+        (
+            QCStatus.PASS,
+            "traceIndex,regionIndex,timeIndex,z_box_px,y_box_px,x_box_px\n1,2,0,8,16,8\n",
+        ),
+        # A QC fail CSV without its fail codes
+        (QCStatus.FAIL, Naming.SINCE_V0_27.header(QCStatus.PASS) + "\n"),
+        (QCStatus.FAIL, Naming.BEFORE_V0_27.header(QCStatus.PASS) + "\n"),
+    ],
+    ids=[
+        "headerless",
+        "empty",
+        "mixed-namings",
+        "qcfail-without-fail-code",
+        "qcfail-without-failCode",
+    ],
+)
+def test_folder_with_a_csv_whose_header_the_plugin_cannot_read_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, status: QCStatus, content: str
+):
+    """get_reader is how napari asks whether the plugin reads a path, so it should decline, not fail once given the folder."""
+    dragged = tmp_path / VISUALIZATION_BLOCK / "P0001"
+    write_zarr(dragged, "P0001")
+    write_csvs(dragged, "P0001")
+    unreadable = dragged / f"P0001.qc{status.value}.csv"
+    unreadable.write_text(content)
+
+    with caplog.at_level(logging.DEBUG):
+        assert get_reader(dragged) is None
+    assert f"The header of {unreadable} has neither the columns of" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_bundled_example_is_read():
+    """The example folder is one field of view as the newest looptrace publishes it."""
+    example = Path(looptrace_loci_vis.__file__).parent / "examples" / "P0001"
+
+    reader = get_reader(example)
+
+    assert reader is not None
+    layers = reader(example)
+    assert [layer_type for _, _, layer_type in layers] == ["image", "points", "points"]
+    (image, _, _), (_, fail_params, _), (_, pass_params, _) = layers
+    assert isinstance(image, np.ndarray)
+    assert image.shape == (2, 1, 4, 12, 24, 24)
+    # 4 spots of each status, each a star in the slice of its center
+    assert cast("list[str]", pass_params["symbol"]).count("*") == 4  # noqa: PLR2004
+    assert cast("list[str]", fail_params["symbol"]).count("*") == 4  # noqa: PLR2004
+    fail_codes = cast("dict[str, list[str]]", fail_params["properties"])["failCodes"]
+    assert set(fail_codes) == {"S", "R", "xy z", "nxy"}

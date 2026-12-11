@@ -1,5 +1,6 @@
 """Reading locus-specific spots and points data from looptrace for visualisation in napari"""
 
+import csv
 import logging
 import os
 from enum import Enum
@@ -12,7 +13,7 @@ from gertils.zarr_tools import read_zarr
 
 from ._const import (
     LOCUS_SPOT_QC_FILTERING_BLOCK_SUFFIX,
-    LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX,
+    LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES,
     PointColor,
 )
 from ._types import (
@@ -25,9 +26,18 @@ from ._types import (
     Reader,
 )
 from .point_record import PointRecord, expand_along_z
-from .points_parser import HeadedTraceTimePointParser, PointsParser
+from .points_parser import (
+    HEADED_PARSERS,
+    HeadedTraceTimePointParser,
+    choose_headed_parser,
+)
 
 logger = logging.getLogger(__name__)
+
+# The visualisation block's name, in each spelling looptrace has given it, for messages
+_VISUALISATION_BLOCK_SUFFIXES_TEXT = " or ".join(
+    LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES
+)
 
 
 class QCStatus(Enum):
@@ -138,6 +148,15 @@ def get_reader(path: PathOrPaths) -> Optional[Reader]:  # noqa: C901, PLR0911, P
                     path, f"Neither a QC pass nor a QC fail CSV found for key '{key}'"
                 )
                 return _do_not_parse(path=path, why=why)
+            # A CSV whose header names no column set the plugin reads would fail only
+            # once napari has given the folder to this plugin, so the folder is declined
+            # here instead, and napari may offer it to other readers.
+            for csv_path in (fail_path.to_optional(), pass_path.to_optional()):
+                if csv_path is None:
+                    continue
+                chosen = _choose_parser(csv_path)
+                if chosen.is_error():
+                    return _do_not_parse(path=path, why=chosen.error)
             # looptrace writes no CSV for a status no spot has, such as QC fail when every
             # spot of the field of view passed. Without a warning, the missing layer would
             # look like that, whatever the reason the CSV is missing.
@@ -236,7 +255,7 @@ def _qc_filtering_candidates(folder: Path) -> list[Path]:
 
 
 def _looks_like_nested_block_and_qc_structure(folder: Path) -> bool:
-    return folder.parent.name.endswith(LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX)
+    return folder.parent.name.endswith(LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES)
 
 
 def _find_qc_filtering_folder(folder: Path) -> Result[Path, str]:
@@ -249,7 +268,7 @@ def _find_qc_filtering_folder(folder: Path) -> Result[Path, str]:
     # of failure modes, and a QC filtering folder gets told where to go instead.
     if not _looks_like_nested_block_and_qc_structure(folder):
         return Result.Error(  # pyright: ignore[reportUnknownVariableType]
-            f"Folder is not under a visualisation block (suffix {LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX})"
+            f"Folder is not under a visualisation block (suffix {_VISUALISATION_BLOCK_SUFFIXES_TEXT})"
         )
     match _qc_filtering_candidates(folder):
         case [unique_match]:
@@ -279,10 +298,10 @@ def _hint_at_the_folder_to_drop(folder: Path, basic_reason: str) -> str:
     if parent.endswith(LOCUS_SPOT_QC_FILTERING_BLOCK_SUFFIX):
         maybe_hint = Option.Some(
             "This is the QC filtering folder, which holds only the CSVs; drop the"
-            f" '{folder.name}' folder of the {LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX}"
+            f" '{folder.name}' folder of the {_VISUALISATION_BLOCK_SUFFIXES_TEXT}"
             " block instead, and these CSVs will be picked up from here"
         )
-    if parent.endswith(LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIX):
+    if parent.endswith(LOCUS_SPOT_VISUALISATION_BLOCK_SUFFIXES):
         candidates: list[Path] = _qc_filtering_candidates(folder)
         found: str = (
             "none does"
@@ -309,34 +328,31 @@ def build_single_file_points_layer(path: PathLike) -> PointsLayer:
     }
 
     qc = QCStatus.from_csv_path(path)
+    if qc is None:
+        _do_not_parse(path=path, why="Could not infer QC status", level=logging.ERROR)
+        raise ValueError(
+            f"Despite undertaking parse, file from which QC status could not be parsed was encountered: {path}"
+        )
 
     # Determine how to read and display the points layer to be parsed.
-    # First, determine the parsing strategy based on file header.
-    parser: PointsParser[PathLike]
-    if _has_header(path):
-        logger.debug("Will parse as having header: %s", path)
-        parser = HeadedTraceTimePointParser
-    else:
-        raise NotImplementedError(
-            "Parsing headerless CSV is no longer supported (v0.3.0)."
-        )
-    # Then, read the data the way its inferred QC status calls for, and pick the point color.
+    # First, determine the parsing strategy from the column names in the file's header.
+    chosen = _choose_parser(path)
+    if chosen.is_error():
+        raise ValueError(chosen.error)
+    parser: type[HeadedTraceTimePointParser] = chosen.ok
+    logger.debug("Will parse by the column names of %s: %s", parser.RELEASES, path)
+    # Then, read the data the way its QC status calls for, and pick the point color.
     if qc == QCStatus.PASS:
         logger.debug("Will parse as QC-pass: %s", path)
         color = PointColor.GOLDENROD
         point_records, center_flags, extra_meta = records_to_qcpass_layer_data(
             parser.parse_all_qcpass(path)
         )
-    elif qc == QCStatus.FAIL:
+    else:
         logger.debug("Will parse as QC-fail: %s", path)
         color = PointColor.DEEP_SKY_BLUE
         point_records, center_flags, extra_meta = records_to_qcfail_layer_data(
             parser.parse_all_qcfail(path)
-        )
-    else:
-        _do_not_parse(path=path, why="Could not infer QC status", level=logging.ERROR)
-        raise ValueError(
-            f"Despite undertaking parse, file from which QC status could not be parsed was encountered: {path}"
         )
 
     color_meta = {"border_color": color.value, "face_color": color.value}
@@ -400,7 +416,26 @@ def _do_not_parse(*, path: PathLike, why: str, level: int = logging.DEBUG) -> No
     )
 
 
-def _has_header(path: PathLike) -> bool:
-    with open(path) as fh:  # noqa: PTH123
-        header = fh.readline()
-    return HeadedTraceTimePointParser.TIME_INDEX_COLUMN in header
+def _choose_parser(path: PathLike) -> Result[type[HeadedTraceTimePointParser], str]:
+    """Choose the parser by the column names in the header of the given QC pass or fail CSV."""
+    qc = QCStatus.from_csv_path(path)
+    if qc is None:
+        return Result.Error(f"Could not infer QC status of {path}")  # pyright: ignore[reportUnknownVariableType]
+    try:
+        with Path(path).open(newline="", encoding="utf-8") as fh:
+            # An empty file has no first row, and so no header.
+            first_row: Optional[list[str]] = next(csv.reader(fh), None)
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        return Result.Error(f"Could not read the header of {path}: {error}")  # pyright: ignore[reportUnknownVariableType]
+    header: list[str] = first_row or []
+    qc_fail: bool = qc == QCStatus.FAIL
+    parser = choose_headed_parser(header, qc_fail=qc_fail)
+    if parser is None:
+        namings = " nor ".join(
+            f"the columns of {p.RELEASES} ({', '.join(p.COLUMNS.required(qc_fail=qc_fail))})"
+            for p in HEADED_PARSERS
+        )
+        return Result.Error(  # pyright: ignore[reportUnknownVariableType]
+            f"The header of {path} has neither {namings}"
+        )
+    return Result.Ok(parser)  # pyright: ignore[reportUnknownVariableType]

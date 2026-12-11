@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+* Read the QC pass/fail CSVs of looptrace v0.27.0, which renamed their columns: `trace_index`, `ref_timepoint_index`, `timepoint_index`, `z_box_px`, `y_box_px`, `x_box_px` and `fail_code`, where they were `traceIndex`, `regionIndex`, `timeIndex`, `z`, `y`, `x` and `failCode`. The plugin tells a file's naming by its header, and reads the CSVs of earlier releases as before. v0.6.0 took a CSV to have a header only if its first line held `timeIndex`, so it opened no folder of looptrace v0.27.0: napari gave it the folder, and it failed with "Parsing headerless CSV is no longer supported". See [looptrace issue 610](https://github.com/gerlichlab/looptrace/issues/610).
+
+### Changed
+* A folder whose CSV has neither naming's columns all in its header, such as a CSV without a header or an empty one, is declined, so napari moves on to other readers, and the reason is logged at debug level. The plugin accepted such a folder and failed once napari gave it the folder.
+* looptrace v0.27.0 spells the locus spot visualization block the US way, `B19_LOCUS_SPOT_VISUALIZATION`. The plugin takes a block whose name ends in `_LOCUS_SPOT_VISUALIZATION` as it takes one ending in `_LOCUS_SPOT_VISUALISATION`: a folder there without CSVs of its own is refused with the places the CSVs were looked for, and a refusal of a QC filtering folder names the visualization block by both spellings.
+* The bundled example is a folder to drag into napari, `looptrace_loci_vis/examples/P0001`: one made-up field of view as looptrace v0.27.0 publishes it, with its ZARR and both CSVs. The two CSVs it replaces had no header, so no release since v0.3.0 could read them. A test reads it.
+* The user guide names the columns of both namings, and the block by both spellings.
+* The tests check the points parsed, for each naming, with and without a QC fail CSV, where they checked only the kinds of the layers.
+
+### Removed
+* `HeadedTraceTimePointParser.REGION_INDEX_COLUMN` and `TIME_INDEX_COLUMN`: the parser for each naming names its columns in `COLUMNS`, a `PointsColumns`. `HeadedTraceTimePointParser` reads looptrace v0.27.0's, and `HeadedTraceTimePointParserBeforeV027` those of earlier releases.
+
 ## [v0.6.0] - 2026-11-04
 
 ### Added
